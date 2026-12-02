@@ -33,7 +33,7 @@ internal static class RobustQuotaModelCapacityEstimator
     internal static IReadOnlyList<QuotaModelCapacityEstimate> EstimateMixedBaselines(
         QuotaCycleAnalysisResult result, CancellationToken cancellationToken = default)
     {
-        var eligible = result.Bands.Where(band => band.QuotaDropPercent >= MinimumBandDropPercent &&
+        var eligible = result.ObservedBands.Where(band => band.QuotaDropPercent >= MinimumBandDropPercent &&
             band.Models.All(model => model.IsPriced)).ToList();
         var modelIds = eligible.SelectMany(band => band.Models)
             .Where(model => model.EquivalentCost > 0m)
@@ -281,7 +281,7 @@ internal static class RobustQuotaModelCapacityEstimator
         IReadOnlyDictionary<string, int> modelIndexes)
     {
         var observations = new List<RegressionObservation>();
-        foreach (var band in result.Bands)
+        foreach (var band in result.ObservedBands)
         {
             if (band.QuotaDropPercent < MinimumBandDropPercent ||
                 band.Models.Any(item => !item.IsPriced && item.QuotaSharePercent > 0m))

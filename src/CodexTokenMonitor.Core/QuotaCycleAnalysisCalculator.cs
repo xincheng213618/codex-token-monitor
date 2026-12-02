@@ -97,12 +97,19 @@ internal static class QuotaCycleAnalysisCalculator
         // the percentage boundaries skipped by two consecutive observations.
         var snapshots = UsageSourceReaders.Codex.ReadQuotaCycleSnapshots(
             start, end, period.ResetAt, scanLogs: !cacheOnly, cancellationToken);
+        var analyzedPeriod = period with { SnapshotCount = snapshots.Count };
         var samples = BuildSamples(start, usageRows, snapshots, cancellationToken);
-        var analysis = BuildFromSamples(period, samples, bandSizePercent, cancellationToken);
-        var calibrationAnalysis = BuildCalibrationFromSamples(period, samples, cancellationToken);
+        var analysis = BuildFromSamples(analyzedPeriod, samples, bandSizePercent, cancellationToken,
+            keepPendingUsageSeparate: true);
+        var calibrationAnalysis = BuildCalibrationFromSamples(analyzedPeriod, samples, cancellationToken);
         return analysis with
         {
             CalibrationAnalysis = calibrationAnalysis,
+            AstraSampleRangeStart = start,
+            AstraCapacitySamples = !cacheOnly && period.IsCurrent &&
+                analysis.Models.Any(model => AstraRecentQuotaCalibration.IsAstra(model.ModelId))
+                ? AstraQuotaCapacitySamples.Collect(usageRows, snapshots, cancellationToken)
+                : [],
             // Forecast throughput uses original event times, not the accumulated
             // usage assigned to a later quota anchor by the cost analysis.
             UsageSamples = usageRows.Select(QuotaCycleUsageSample.From).ToArray()
@@ -211,7 +218,8 @@ internal static class QuotaCycleAnalysisCalculator
         decimal bandSizePercent = DefaultBandSizePercent,
         CancellationToken cancellationToken = default,
         IEnumerable<PricePreset>? priceCatalog = null,
-        string? priceGroup = null)
+        string? priceGroup = null,
+        bool keepPendingUsageSeparate = false)
     {
         if (bandSizePercent <= 0m || bandSizePercent > 100m)
         {
@@ -233,31 +241,38 @@ internal static class QuotaCycleAnalysisCalculator
         }
 
         var catalog = priceCatalog?.ToList();
-        var intervals = BuildIntervals(samples, cancellationToken, catalog, priceGroup, out var postZeroUsage);
-        var postZeroCost = postZeroUsage is null ? 0m : EstimateCost(postZeroUsage, catalog, priceGroup).QuotaEquivalentCost;
-        var postZeroModels = new Dictionary<string, ModelAccumulator>(StringComparer.OrdinalIgnoreCase);
-        if (postZeroUsage is not null)
+        var intervals = BuildIntervals(samples, cancellationToken, catalog, priceGroup,
+            keepPendingUsageSeparate, out var outsideBands);
+        var outsideTokens = outsideBands?.TotalTokens ?? 0L;
+        var outsideCost = outsideBands is null ? 0m : EstimateCost(outsideBands, catalog, priceGroup).QuotaEquivalentCost;
+        var outsideModels = new Dictionary<string, ModelAccumulator>(StringComparer.OrdinalIgnoreCase);
+        if (outsideBands is not null)
         {
-            foreach (var model in BuildModelSlices(postZeroUsage, catalog, priceGroup))
-                GetModel(postZeroModels, model.ModelId).Add(0m, model.Tokens, model.EquivalentCost, model.IsPriced);
+            foreach (var model in BuildModelSlices(outsideBands, catalog, priceGroup))
+                GetModel(outsideModels, model.ModelId).Add(0m, model.Tokens, model.EquivalentCost, model.IsPriced);
         }
+
         var zeroPoint = timeline.FirstOrDefault(item => item.UsedPercent >= 100m);
+        var outsideShares = outsideModels.Values.Select(item => item.Build(0m, outsideCost))
+            .OrderByDescending(item => item.EquivalentCost).ThenByDescending(item => item.Tokens).ToArray();
         var postZero = zeroPoint is null ? null : new QuotaCyclePostZeroUsage(
             zeroPoint.TimestampLocal,
             samples[^1].TimestampLocal,
-            postZeroUsage?.TotalTokens ?? 0,
-            postZeroCost,
-            postZeroModels.Values.Select(item => item.Build(0m, postZeroCost))
-                .OrderByDescending(item => item.EquivalentCost).ThenByDescending(item => item.Tokens).ToArray());
+            outsideTokens,
+            outsideCost,
+            outsideShares);
+        var pendingTokens = postZero is null ? outsideTokens : 0L;
+        var pendingCost = postZero is null ? outsideCost : 0m;
         if (intervals.Count == 0)
         {
             return QuotaCycleAnalysisResult.Empty(period, "这个周期没有可归因的额度下降区间") with
             {
                 Timeline = timeline, UsageSamples = usageSamples, BandSizePercent = bandSizePercent,
                 PostZeroUsage = postZero,
-                Tokens = postZeroUsage?.TotalTokens ?? 0, EquivalentCost = postZeroCost,
-                UnattributedTokens = postZeroUsage?.TotalTokens ?? 0, UnattributedCost = postZeroCost,
-                Models = postZero?.Models ?? Array.Empty<QuotaCycleModelShare>()
+                Tokens = outsideTokens, EquivalentCost = outsideCost,
+                UnattributedTokens = postZero?.Tokens ?? 0L, UnattributedCost = postZero?.EquivalentCost ?? 0m,
+                PendingTokens = pendingTokens, PendingCost = pendingCost,
+                Models = outsideShares
             };
         }
 
@@ -286,11 +301,13 @@ internal static class QuotaCycleAnalysisCalculator
         var totalTokens = bands.Aggregate(0L, (total, item) =>
             TokenCountMath.AddNonNegative(total, item.Tokens));
         var estimatedFullCost = QuotaMath.EstimateLimit(totalCost, totalDrop);
-        var weightedMean = estimatedFullCost ?? 0m;
-        var variance = weightedMean <= 0m || totalDrop <= 0m
+        var observedBands = bands.Where(item => !item.IsInterpolated).ToArray();
+        var observedDrop = observedBands.Sum(item => item.QuotaDropPercent);
+        var weightedMean = QuotaMath.EstimateLimit(observedBands.Sum(item => item.EquivalentCost), observedDrop) ?? 0m;
+        var variance = observedBands.Length < 2 || weightedMean <= 0m
             ? 0m
-            : bands.Sum(item =>
-                item.QuotaDropPercent * Square((item.EstimatedFullQuotaCost ?? weightedMean) - weightedMean)) / totalDrop;
+            : observedBands.Sum(item =>
+                item.QuotaDropPercent * Square((item.EstimatedFullQuotaCost ?? weightedMean) - weightedMean)) / observedDrop;
         var standardDeviation = DecimalSqrt(variance);
         var volatilityPercent = weightedMean <= 0m ? 0m : standardDeviation / weightedMean * 100m;
 
@@ -307,14 +324,11 @@ internal static class QuotaCycleAnalysisCalculator
             }
         }
 
-        if (postZeroUsage is not null)
-        {
-            foreach (var model in BuildModelSlices(postZeroUsage, catalog, priceGroup))
-                GetModel(modelBuilders, model.ModelId).Add(0m, model.Tokens, model.EquivalentCost, model.IsPriced);
-        }
+        foreach (var model in outsideShares)
+            GetModel(modelBuilders, model.ModelId).Add(0m, model.Tokens, model.EquivalentCost, model.IsPriced);
 
         var models = modelBuilders.Values
-            .Select(item => item.Build(totalDrop, totalCost + postZeroCost))
+            .Select(item => item.Build(totalDrop, totalCost + outsideCost))
             .OrderByDescending(item => item.QuotaDropPercent)
             .ThenByDescending(item => item.Tokens)
             .ToList();
@@ -328,8 +342,8 @@ internal static class QuotaCycleAnalysisCalculator
             models,
             samples.Count,
             totalDrop,
-            TokenCountMath.AddNonNegative(totalTokens, postZeroUsage?.TotalTokens ?? 0),
-            totalCost + postZeroCost,
+            TokenCountMath.AddNonNegative(totalTokens, outsideTokens),
+            totalCost + outsideCost,
             estimatedFullCost,
             min,
             max,
@@ -340,8 +354,10 @@ internal static class QuotaCycleAnalysisCalculator
             Timeline = timeline,
             UsageSamples = usageSamples,
             BandSizePercent = bandSizePercent,
-            UnattributedTokens = postZeroUsage?.TotalTokens ?? 0,
-            UnattributedCost = postZeroCost,
+            UnattributedTokens = postZero?.Tokens ?? 0L,
+            UnattributedCost = postZero?.EquivalentCost ?? 0m,
+            PendingTokens = pendingTokens,
+            PendingCost = pendingCost,
             PostZeroUsage = postZero
         };
     }
@@ -407,7 +423,8 @@ internal static class QuotaCycleAnalysisCalculator
         CancellationToken cancellationToken,
         IReadOnlyList<PricePreset>? priceCatalog,
         string? priceGroup,
-        out TokenUsageBucket? postZeroUsage)
+        bool keepPendingUsageSeparate,
+        out TokenUsageBucket? outsideBands)
     {
         var result = new List<RawInterval>();
         var previousTime = samples[0].TimestampLocal;
@@ -444,13 +461,17 @@ internal static class QuotaCycleAnalysisCalculator
             pending = new TokenUsageBucket { StartLocal = sample.TimestampLocal };
         }
 
-        // The current quota percentage can stay unchanged for hours. Keep that
-        // still-open usage in the latest observed quota interval so the current
-        // cycle total uses the same cutoff as the outer 7d estimate.
-        // A 0% remaining readout does not establish actual service exhaustion.
-        // Later usage has no observed quota movement. Keep tracking it separately
-        // without attributing it to the final percentage band.
-        if (result.Count > 0 && previousUsed < 100m && (pending.Events > 0 || pending.TotalTokens > 0))
+        outsideBands = null;
+        if (pending.Events == 0 && pending.TotalTokens == 0)
+            return result;
+
+        // Usage after the final jump still counts toward the cycle total. Codex
+        // keeps it out of the last completed band while awaiting another jump.
+        if (keepPendingUsageSeparate || previousUsed >= 100m)
+        {
+            outsideBands = pending;
+        }
+        else if (result.Count > 0)
         {
             var trailingEstimate = EstimateCost(pending, priceCatalog, priceGroup);
             var last = result[^1];
@@ -463,7 +484,6 @@ internal static class QuotaCycleAnalysisCalculator
             };
         }
 
-        postZeroUsage = previousUsed >= 100m && (pending.Events > 0 || pending.TotalTokens > 0) ? pending : null;
         return result;
     }
 
@@ -532,19 +552,7 @@ internal static class QuotaCycleAnalysisCalculator
                 builders[bandIndex] = builder = new BandBuilder(bandIndex);
             }
 
-            var intervalRatio = overlap / delta;
-            var startRatio = (cursor - interval.UsedFromPercent) / delta;
-            var endRatio = (overlapEnd - interval.UsedFromPercent) / delta;
-            builder.Add(
-                cursor,
-                overlapEnd,
-                InterpolateTime(interval.StartLocal, interval.EndLocal, startRatio),
-                InterpolateTime(interval.StartLocal, interval.EndLocal, endRatio),
-                Allocate(interval.Tokens, intervalRatio),
-                interval.EquivalentCost * intervalRatio,
-                interval.Models,
-                intervalRatio,
-                overlap);
+            builder.Add(interval, cursor, overlapEnd);
             cursor = overlapEnd;
         }
     }
@@ -568,6 +576,11 @@ internal static class QuotaCycleAnalysisCalculator
         var allocated = Math.Round(value * ratio, MidpointRounding.AwayFromZero);
         return allocated >= long.MaxValue ? long.MaxValue : (long)allocated;
     }
+
+    // Round the cumulative count at each boundary so splitting an interval
+    // cannot create or lose tokens when its count is not evenly divisible.
+    private static long AllocatePortion(long tokens, decimal from, decimal to) =>
+        Allocate(tokens, to) - Allocate(tokens, from);
 
     private static ModelAccumulator GetModel(
         IDictionary<string, ModelAccumulator> models,
@@ -620,37 +633,37 @@ internal static class QuotaCycleAnalysisCalculator
         private DateTimeOffset? end;
         private long tokens;
         private decimal equivalentCost;
+        private bool isInterpolated;
 
-        public void Add(
-            decimal intervalUsedFrom,
-            decimal intervalUsedTo,
-            DateTimeOffset intervalStart,
-            DateTimeOffset intervalEnd,
-            long intervalTokens,
-            decimal intervalCost,
-            IReadOnlyList<ModelSlice> intervalModels,
-            decimal intervalRatio,
-            decimal quotaDrop)
+        public void Add(RawInterval interval, decimal intervalUsedFrom, decimal intervalUsedTo)
         {
+            var delta = interval.UsedToPercent - interval.UsedFromPercent;
+            var quotaDrop = intervalUsedTo - intervalUsedFrom;
+            var intervalRatio = quotaDrop / delta;
+            var startRatio = (intervalUsedFrom - interval.UsedFromPercent) / delta;
+            var endRatio = (intervalUsedTo - interval.UsedFromPercent) / delta;
+            var intervalStart = InterpolateTime(interval.StartLocal, interval.EndLocal, startRatio);
+            var intervalEnd = InterpolateTime(interval.StartLocal, interval.EndLocal, endRatio);
             usedFrom = Math.Min(usedFrom, intervalUsedFrom);
             usedTo = Math.Max(usedTo, intervalUsedTo);
             start = start is null || intervalStart < start ? intervalStart : start;
             end = end is null || intervalEnd > end ? intervalEnd : end;
-            tokens = TokenCountMath.AddNonNegative(tokens, intervalTokens);
-            equivalentCost += intervalCost;
+            tokens = TokenCountMath.AddNonNegative(tokens, AllocatePortion(interval.Tokens, startRatio, endRatio));
+            equivalentCost += interval.EquivalentCost * intervalRatio;
+            isInterpolated |= intervalUsedFrom > interval.UsedFromPercent || intervalUsedTo < interval.UsedToPercent;
 
-            var useCostWeight = intervalModels.All(item => item.IsPriced) &&
-                                intervalModels.Sum(item => item.EquivalentCost) > 0m;
+            var useCostWeight = interval.Models.All(item => item.IsPriced) &&
+                                interval.Models.Sum(item => item.EquivalentCost) > 0m;
             var weightTotal = useCostWeight
-                ? intervalModels.Sum(item => item.EquivalentCost)
-                : intervalModels.Sum(item => (decimal)Math.Max(0, item.Tokens));
-            foreach (var model in intervalModels)
+                ? interval.Models.Sum(item => item.EquivalentCost)
+                : interval.Models.Sum(item => (decimal)Math.Max(0, item.Tokens));
+            foreach (var model in interval.Models)
             {
                 var weight = useCostWeight ? model.EquivalentCost : Math.Max(0, model.Tokens);
                 var attributedDrop = weightTotal > 0m ? quotaDrop * weight / weightTotal : 0m;
                 GetModel(models, model.ModelId).Add(
                     attributedDrop,
-                    Allocate(model.Tokens, intervalRatio),
+                    AllocatePortion(model.Tokens, startRatio, endRatio),
                     model.EquivalentCost * intervalRatio,
                     model.IsPriced);
             }
@@ -675,7 +688,7 @@ internal static class QuotaCycleAnalysisCalculator
                 equivalentCost,
                 QuotaMath.EstimateLimit(equivalentCost, drop),
                 modelRows.FirstOrDefault()?.ModelId ?? "未识别",
-                modelRows);
+                modelRows) { IsInterpolated = isInterpolated };
         }
     }
 
@@ -747,12 +760,19 @@ internal sealed record QuotaCycleAnalysisResult(
     public IReadOnlyList<QuotaCycleUsageSample> UsageSamples { get; init; } = Array.Empty<QuotaCycleUsageSample>();
     public decimal BandSizePercent { get; init; } = QuotaCycleAnalysisCalculator.DefaultBandSizePercent;
     public QuotaCycleAnalysisResult? CalibrationAnalysis { get; init; }
+    public DateTimeOffset? AstraSampleRangeStart { get; init; }
+    public IReadOnlyList<AstraQuotaCapacitySample> AstraCapacitySamples { get; init; } = [];
     public long UnattributedTokens { get; init; }
     public decimal UnattributedCost { get; init; }
+    public long PendingTokens { get; init; }
+    public decimal PendingCost { get; init; }
     public QuotaCyclePostZeroUsage? PostZeroUsage { get; init; }
     public string CostDominantModel => Models.MaxBy(item => item.EquivalentCost)?.ModelId ?? DominantModel;
 
     public bool HasData => Bands.Count > 0;
+    public IEnumerable<QuotaCycleAnalysisBand> ObservedBands =>
+        Bands.Where(item => !item.IsInterpolated && item.EstimatedFullQuotaCost is not null);
+    public bool IsVolatilityMeasured => ObservedBands.Skip(1).Any() && ObservedBands.Any(item => item.EquivalentCost > 0m);
 
     public static QuotaCycleAnalysisResult Empty(CodexQuotaCycle period, string reason) => new(
         period,
@@ -783,6 +803,7 @@ internal sealed record QuotaCycleAnalysisBand(
     string DominantModel,
     IReadOnlyList<QuotaCycleModelShare> Models)
 {
+    public bool IsInterpolated { get; init; }
     public decimal RemainingFromPercent => 100m - UsedFromPercent;
     public decimal RemainingToPercent => 100m - UsedToPercent;
     public string CostDominantModel => Models.MaxBy(item => item.EquivalentCost)?.ModelId ?? DominantModel;

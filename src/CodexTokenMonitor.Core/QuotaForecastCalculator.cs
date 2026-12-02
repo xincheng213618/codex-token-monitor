@@ -396,6 +396,7 @@ internal static class QuotaForecastCalculator
         QuotaModelCapacitySource.CurrentPeriodApproved => "本期单模型分段标定",
         QuotaModelCapacitySource.CurrentPeriodBlended => "本期混合分段校准",
         QuotaModelCapacitySource.PreviousPeriodApproved => "上期单模型分段标定",
+        QuotaModelCapacitySource.RecentAstraObserved => "Astra 单模型实测校准",
         _ => "本期混合分段反推（非单模型实测）"
     };
 }

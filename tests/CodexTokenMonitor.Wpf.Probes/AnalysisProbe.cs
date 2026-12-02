@@ -82,7 +82,7 @@ internal static class AnalysisProbe
         suiteRuntime = runtime;
 
         await CheckCachedWindowsAndResolvedPeriodsAsync(runtime, quota, periods);
-        await CheckWindowCancellationAsync(runtime, periods[1]);
+        await CheckWindowCancellationAsync(runtime, periods[^1]);
         await CheckCycleFaultAndRecoveryAsync(runtime, periods[1], periods[0]);
         await CheckPostZeroStageAndRefreshAsync(runtime);
         await CheckParentShutdownAsync(periods[1]);
@@ -202,10 +202,6 @@ internal static class AnalysisProbe
         var rowsBefore = grid.ItemsSource;
         Require(curveBefore.Curves.Count == 3 && estimateBefore.PeriodCount == 3 && grid.Items.Count == 3,
             "cached window fixture has three successful periods before corruption");
-        await RunManualEstimateAsync(estimate);
-        var manualBefore = Get<string>(estimate, "lastManualResult");
-        Require(!string.IsNullOrWhiteSpace(manualBefore) && Get<TextBlock>(estimate, "ManualResultText").ToolTip is null,
-            "manual estimate establishes a successful baseline");
 
         var path = FixtureDatabasePath();
         var backup = path + ".cached-windows-healthy-backup";
@@ -214,7 +210,6 @@ internal static class AnalysisProbe
         File.Copy(path, backup, overwrite: true);
         string curveFaultStatus;
         string estimateFaultStatus;
-        string manualFaultStatus;
         try
         {
             File.WriteAllText(path, "Deliberately corrupt isolated SQLite fixture for cached window preservation.");
@@ -227,13 +222,6 @@ internal static class AnalysisProbe
             Require(ReferenceEquals(curveBefore, GetObject(curve, "loadedResult")), "cost curve preserves the successful result object");
             Require(ReferenceEquals(estimateBefore, GetObject(estimate, "loadedEstimateResult")) && ReferenceEquals(rowsBefore, grid.ItemsSource),
                 "estimate preserves the successful result and table objects");
-
-            await RunManualEstimateAsync(estimate);
-            manualFaultStatus = Get<TextBlock>(estimate, "ManualResultText").Text;
-            Require(Get<string>(estimate, "lastManualResult") == manualBefore && manualFaultStatus.StartsWith(manualBefore, StringComparison.Ordinal),
-                "manual cache failure retains the previous successful estimate");
-            Require(IsFailureText(manualFaultStatus) && Get<TextBlock>(estimate, "ManualResultText").ToolTip is not null,
-                "manual cache failure adds warning and diagnostics to retained result");
         }
         finally
         {
@@ -253,20 +241,8 @@ internal static class AnalysisProbe
         Require(!IsFailureText(Get<TextBlock>(curve, "StatusText").Text) && !IsFailureText(Get<TextBlock>(estimate, "StatusText").Text),
             "restored cached windows clear prior failure statuses");
 
-        await RunManualEstimateAsync(estimate);
-        Require(Get<string>(estimate, "lastManualResult") == manualBefore && Get<TextBlock>(estimate, "ManualResultText").Text == manualBefore,
-            "manual estimate retry restores the same successful result text");
-        Require(Get<TextBlock>(estimate, "ManualResultText").ToolTip is null, "manual estimate recovery clears prior diagnostics");
         Results.Add(new { check = "cached-windows-corruption-recovery", curveFaultStatus, estimateFaultStatus,
             successfulObjectsPreservedDuringFailure = true, recoveredPeriods = 3, tooltipsCleared = true });
-        Results.Add(new { check = "manual-estimate-corruption-recovery", manualFaultStatus,
-            previousResultPreserved = true, recoveredResultMatches = true, tooltipCleared = true });
-    }
-
-    private static async Task RunManualEstimateAsync(Window estimate)
-    {
-        Invoke(estimate, "ManualEstimateButton_Click", Get<Button>(estimate, "ManualEstimateButton"), new RoutedEventArgs());
-        await WaitUntilAsync(() => !Get<bool>(estimate, "isManualEstimating"), "manual estimate operation completes");
     }
 
     private static bool IsFailureText(string text) => text.Contains("失败", StringComparison.Ordinal) || text.Contains("不可用", StringComparison.Ordinal);
@@ -281,7 +257,17 @@ internal static class AnalysisProbe
             var timelineBefore = TimelineCount();
             await ShowAsync(window);
             await WaitUntilAsync(() => Get<bool>(window, "hasSuccessfulResult"), "cycle renders cached preview while parent gate remains held");
-            Require(Get<DataGrid>(window, "BandGrid").Items.Count > 0, "cached cycle preview has visible bands");
+            var cached = Get<QuotaCycleAnalysisResult>(window, "compositionResult");
+            Require(cached.HasData && !cached.ObservedBands.Any(), "sparse fixture has interpolated bands but no measured one-percent bands");
+            Require(Get<TextBlock>(window, "EquivalentCostNote").Text.Contains("tokens", StringComparison.Ordinal) &&
+                    Get<ItemsControl>(window, "ModelShareList").Items.Count > 0,
+                "cached usage and model composition remain visible");
+            Require(Get<DataGrid>(window, "BandGrid").Items.Count == 0 &&
+                    Get<ContentControl>(window, "ChartHost").Visibility == Visibility.Collapsed &&
+                    Get<Border>(window, "ForecastCard").Visibility == Visibility.Collapsed &&
+                    Get<TextBlock>(window, "VolatilityValue").Text == "—" &&
+                    Get<TextBlock>(window, "ChartPendingText").Visibility == Visibility.Visible,
+                "sparse cache does not publish interpolated detail, forecast, or a volatility value while full analysis waits");
             Require(Get<TextBlock>(window, "StatusText").Text.Contains("缓存分析", StringComparison.Ordinal), "preview is labelled while full refresh waits");
             Require(TimelineCount() == timelineBefore, "cycle preview does not persist quota anchors");
             await RenderAsync(window, "cycle-preview-while-waiting.png");
@@ -313,6 +299,10 @@ internal static class AnalysisProbe
         var chart = GetObject(window, "chart")!;
         var analysisBefore = Get<QuotaCycleAnalysisResult>(chart, "result");
         Require(analysisBefore.HasData && grid.Items.Count > 0, "cycle fixture produces plotted bands");
+        Require(grid.Items.Cast<QuotaCycleBandRow>().Any(row => row.Reliability == "插值") &&
+                Get<TextBlock>(window, "VolatilityValue").Text == "—" &&
+                Get<TextBlock>(window, "ChartPendingText").Visibility == Visibility.Collapsed,
+            "full analysis identifies interpolated detail and omits unmeasured volatility");
         var countBefore = grid.Items.Count;
         var totalBefore = Get<TextBlock>(window, "EquivalentCostValue").Text;
         var path = FixtureDatabasePath();
@@ -375,9 +365,9 @@ internal static class AnalysisProbe
                 QuotaModelCapacitySource.CurrentPeriodApproved, period.PeriodStart)
         });
         Invoke(window, "ApplyResult", analysis, capacities);
-        Require(Get<TextBlock>(window, "FullEstimateCaption").Text == "100% 容量估算" &&
+        Require(Get<TextBlock>(window, "FullEstimateCaption").Text == "100% 容量（模型校准）" &&
                 Get<TextBlock>(window, "FullEstimateValue").Text == $"${1344m:N0}" &&
-                Get<TextBlock>(window, "FullEstimateNote").Text.Contains($"${800m:N0}"),
+                Get<TextBlock>(window, "FullEstimateNote").Text.Contains($"已闭合区间外推 ${800m:N0}"),
             "calibrated capacity and direct period extrapolation remain distinct and visible");
         var capacityText = Get<TextBlock>(window, "ModelTokenCapacityValue").Text;
         Require(capacityText.Contains("600.0M Token") && capacityText.Contains("140.0M Token") &&
@@ -385,6 +375,7 @@ internal static class AnalysisProbe
         var row = (QuotaCycleBandRow)Get<DataGrid>(window, "BandGrid").Items[0];
         Require(row.FittedEstimate != "-" && row.FittedEstimate != "待校准" && row.FitDifference.Contains('%'),
             "available model calibration renders both fitted capacity and residual");
+        Require(row.Reliability == "重置首段", "a measured opening segment identifies the reset boundary");
         Require(row.FitDetail.Contains("模型代价占比"), "fit explains its harmonic cost-share basis");
         var datedBand = band with { Models = models.Select(model => model with
             { ModelId = model.ModelId + "-2026-09-30" }).ToArray() };
@@ -435,7 +426,66 @@ internal static class AnalysisProbe
             "quota-share references also render when there are no calibrated models");
         Require(!Get<TextBlock>(window, "ModelCapacityValue").Text.Contains("样本不足"),
             "dated model ids share the reference identity without a duplicate insufficient-sample label");
+        CheckRecentAstraCapacityPresentation(window, analysis);
         await CheckModelCompositionModesAsync(window, period, capacities);
+    }
+
+    private static void CheckRecentAstraCapacityPresentation(Window window, QuotaCycleAnalysisResult original)
+    {
+        var models = new[]
+        {
+            original.Models[0] with { ModelId = "gpt-6.2-sol" },
+            original.Models[1] with { ModelId = "gpt-6.2-astra" }
+        };
+        var band = original.Bands[0] with { Models = models, DominantModel = "gpt-6.2-sol" };
+        var analysis = original with { Models = models, Bands = new[] { band }, DominantModel = "gpt-6.2-sol" };
+        var periodStart = analysis.Period.PeriodStart;
+        var sol = new QuotaModelCapacityEstimate("gpt-6.2-sol", 12, 1042m, 1000m, 1100m,
+            QuotaModelCapacitySource.CurrentPeriodBlended, periodStart);
+        var historical = new QuotaModelCapacityEstimate("gpt-6.2-astra", 2, 1273m, 994m, 1770m,
+            QuotaModelCapacitySource.CurrentPeriodBlended, periodStart);
+        var report = new QuotaModelCapacityReport("Pro 20x", new[] { sol, historical });
+        var recent = new AstraRecentQuotaCapacity(2, 772m, 700m, 850m, periodStart.AddHours(1), false);
+        var costValue = Get<TextBlock>(window, "ModelCapacityValue");
+        var tokenValue = Get<TextBlock>(window, "ModelTokenCapacityValue");
+        var costBadge = Get<Border>(window, "ModelCapacityBadge");
+
+        Invoke(window, "ApplyResult", analysis, report with { AstraRecent = recent });
+        Require(costValue.Text.Contains($"6.2 sol ≈${1042m:N0}") && costValue.Text.Contains($"6.2 astra ≈${772m:N0}") &&
+                costValue.Text.Contains("2 段，近期实测外推，待校准") && !costValue.Text.Contains($"${1273m:N0}"),
+            "preliminary Astra observations replace its historical figure while keeping Sol's figure");
+        Require(tokenValue.Text.Contains($"{96.5m:N1}M Token（2 段，近期实测外推，待校准）") &&
+                !tokenValue.Text.Contains($"{159.125m:N1}M Token"),
+            "Astra token capacity uses the preliminary price extrapolation once");
+        Require(costBadge.ToolTip is string preliminaryTooltip && preliminaryTooltip.Contains($"${1273m:N0}"),
+            "preliminary Astra retains the historical calibration in the tooltip");
+
+        var calibrated = historical with
+        {
+            AverageFullQuotaCost = recent.FullQuotaCost,
+            MinimumFullQuotaCost = recent.MinimumFullQuotaCost,
+            MaximumFullQuotaCost = recent.MaximumFullQuotaCost,
+            Source = QuotaModelCapacitySource.RecentAstraObserved
+        };
+        Invoke(window, "ApplyResult", analysis, report with
+        {
+            Estimates = new[] { sol, calibrated },
+            AstraRecent = recent with { SampleCount = 4, IsCalibrated = true }
+        });
+        Require(costValue.Text.Contains("4 段，近期实测校准") && tokenValue.Text.Contains("4 段，近期实测校准") &&
+                !costValue.Text.Contains("待校准") && !tokenValue.Text.Contains("待校准"),
+            "promoted Astra observations are labelled as calibrated in both estimates");
+        Require(costValue.Text.Split("6.2 astra", StringSplitOptions.None).Length == 2 &&
+                tokenValue.Text.Split("6.2 astra", StringSplitOptions.None).Length == 2,
+            "calibrated Astra appears once in each estimate");
+
+        Invoke(window, "ApplyResult", analysis, report);
+        Require(costValue.Text.Contains($"6.2 astra ≈${1273m:N0}") &&
+                !costValue.Text.Contains("近期实测") && !tokenValue.Text.Contains("近期实测"),
+            "Astra falls back to the historical result when recent data is unavailable");
+        Require(costBadge.ToolTip is string fallbackTooltip && !fallbackTooltip.Contains("最新样本"),
+            "the fallback tooltip clears the previous recent sample details");
+        Results.Add(new { check = "recent-astra-capacity", preliminary = true, calibrated = true, fallback = true });
     }
 
     private static async Task CheckModelCompositionModesAsync(

@@ -35,7 +35,10 @@ internal sealed record QuotaModelTokenCapacityReport(
     long TotalTokens,
     IReadOnlyList<QuotaModelTokenCapacityRow> Rows,
     IReadOnlyList<QuotaModelTokenCapacityMissingModel> UnestimatedModels,
-    string UnavailableReason);
+    string UnavailableReason)
+{
+    public QuotaModelTokenCapacityRow? AstraRecent { get; init; }
+}
 
 /// <summary>
 /// Converts each model's calibrated full-quota cost to token capacity using the
@@ -76,6 +79,7 @@ internal static class QuotaModelTokenCapacityCalculator
             .Select(item => ModelKey(item.ModelId)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failures = new Dictionary<string, QuotaModelTokenCapacityMissingReason>(StringComparer.OrdinalIgnoreCase);
         var hasTokenMix = usage.TotalTokens > 0 && (usage.InputTokens > 0 || usage.OutputTokens > 0);
+        QuotaModelTokenCapacityRow? astraRecent = null;
         QuotaModelTokenCapacityReport Report(IReadOnlyList<QuotaModelTokenCapacityRow> rows, string reason)
         {
             var estimated = rows.Select(item => item.ModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -86,13 +90,13 @@ internal static class QuotaModelTokenCapacityCalculator
                         !catalog.ContainsKey(model) ? QuotaModelTokenCapacityMissingReason.MissingPrice :
                         !hasTokenMix ? QuotaModelTokenCapacityMissingReason.MissingTokenMix :
                         failures.GetValueOrDefault(model, QuotaModelTokenCapacityMissingReason.InsufficientCalibration)))
-                    .ToArray(), reason);
+                    .ToArray(), reason) { AstraRecent = astraRecent };
         }
         if (!hasTokenMix)
             return Report(Array.Empty<QuotaModelTokenCapacityRow>(), "本周期没有可用于估算的 Token 构成");
 
         var rows = new List<QuotaModelTokenCapacityRow>();
-        void AddRow(string model, PricePreset preset, decimal fullCost,
+        QuotaModelTokenCapacityRow? BuildRow(string model, PricePreset preset, decimal fullCost,
             decimal minimumCost, decimal maximumCost, decimal attributedDrop = 0m)
         {
             // Use the same price basis that produced the calibrated capacity.
@@ -102,13 +106,13 @@ internal static class QuotaModelTokenCapacityCalculator
             if (millionTokens < 1m && cost > decimal.MaxValue * millionTokens)
             {
                 failures[model] = QuotaModelTokenCapacityMissingReason.OutOfRange;
-                return;
+                return null;
             }
             var costPerMillion = cost / millionTokens;
             if (costPerMillion <= 0m)
             {
                 failures[model] = QuotaModelTokenCapacityMissingReason.ZeroTokenCost;
-                return;
+                return null;
             }
             var lowerCost = minimumCost > 0m ? Math.Min(minimumCost, fullCost) : fullCost;
             var upperCost = Math.Max(maximumCost, fullCost);
@@ -116,28 +120,29 @@ internal static class QuotaModelTokenCapacityCalculator
             if (costPerMillion < 1m && upperCost > decimal.MaxValue * costPerMillion)
             {
                 failures[model] = QuotaModelTokenCapacityMissingReason.OutOfRange;
-                return;
+                return null;
             }
-            rows.Add(new(model, fullCost, costPerMillion,
+            return new(model, fullCost, costPerMillion,
                 fullCost / costPerMillion, lowerCost / costPerMillion, upperCost / costPerMillion)
             {
                 IsShareExtrapolation = attributedDrop > 0m,
                 AttributedQuotaDropPercent = attributedDrop
-            });
+            };
         }
         foreach (var group in capacities.Estimates.Where(item => item.AverageFullQuotaCost > 0m)
                      .GroupBy(item => ModelKey(item.ModelId), StringComparer.OrdinalIgnoreCase))
         {
             if (!catalog.TryGetValue(group.Key, out var preset)) continue;
             var estimate = group.First();
-            AddRow(group.Key, preset, estimate.AverageFullQuotaCost,
-                estimate.MinimumFullQuotaCost, estimate.MaximumFullQuotaCost);
+            if (BuildRow(group.Key, preset, estimate.AverageFullQuotaCost,
+                    estimate.MinimumFullQuotaCost, estimate.MaximumFullQuotaCost) is { } row)
+                rows.Add(row);
         }
         foreach (var group in result.Models.GroupBy(item => ModelKey(item.ModelId), StringComparer.OrdinalIgnoreCase))
         {
             if (calibratedModels.Contains(group.Key) || !catalog.TryGetValue(group.Key, out var preset) ||
                 group.Any(item => !item.IsPriced)) continue;
-            var attributedModels = result.UnattributedTokens > 0
+            var attributedModels = result.UnattributedTokens > 0 || result.PendingTokens > 0
                 ? result.Bands.SelectMany(band => band.Models).Where(item => ModelKey(item.ModelId) == group.Key)
                 : group.AsEnumerable();
             var attributedDrop = attributedModels.Sum(item => Math.Max(0m, item.QuotaDropPercent));
@@ -145,8 +150,13 @@ internal static class QuotaModelTokenCapacityCalculator
             if (fullCost is not > 0m) continue;
             // The attributed percentage is an analytical allocation in a mixed
             // period, not an independently measured model quota. Display only.
-            AddRow(group.Key, preset, fullCost.Value, fullCost.Value, fullCost.Value, attributedDrop);
+            if (BuildRow(group.Key, preset, fullCost.Value, fullCost.Value, fullCost.Value, attributedDrop) is { } row)
+                rows.Add(row);
         }
+        if (capacities.AstraRecent is { } recent &&
+            catalog.TryGetValue(AstraRecentQuotaCalibration.ModelId, out var astraPreset))
+            astraRecent = BuildRow(AstraRecentQuotaCalibration.ModelId, astraPreset, recent.FullQuotaCost,
+                recent.MinimumFullQuotaCost, recent.MaximumFullQuotaCost);
         return Report(rows.OrderByDescending(item => item.FullQuotaMillionTokens).ToArray(),
             rows.Count == 0 ? "没有同时具备可用价格和同套餐满额估算的模型" : "");
     }

@@ -211,7 +211,7 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
 - `LiveFileTailReader` 每文件一把锁；额度读取有 `SyncRoot` 锁 + 20s/10s 缓存。
 - 用量读取器会把窗口生命周期取消令牌传入 JSONL/Zstd 文件扫描、尾读和后台预热；关闭会取消读取。被新选择替代的查询在取得 I/O 锁后检查版本并可跳过扫描；已经开始的扫描允许完成，其旧结果不会发布到界面。
 - 主窗口额度刷新也在后台读取缓存额度和实时额度，并复用用量 I/O 闸门；缓存快照/估算读取、app-server 的标准输入/输出等待和额度明细扫描接收同一个生命周期令牌，窗口关闭后会结束临时额度进程并丢弃尚未回到 UI 的结果。
-- 主界面“额度估算”打开 `QuotaEstimateWindow`，加载当前窗口、手动区间估算与历史汇总，但不在启动链路计算曲线；用户点“打开额度曲线”后才新建 `QuotaCostCurveWindow`。历史表的“分析所选周期”打开 `QuotaCycleAnalysisWindow`，并复用已加载的周期及其上一周期。
+- 主界面“额度估算”打开 `QuotaEstimateWindow`，加载当前 5h / 7d 额度与历史汇总。点击“打开额度曲线”后创建 `QuotaCostCurveWindow` 并计算曲线。历史表的“分析所选周期”打开 `QuotaCycleAnalysisWindow`，并复用已加载的周期及其上一周期。
 - `LastDisplayStore` 使用防抖写（`SemaphoreSlim` 写闸门 + 版本号，取消过期保存），关停调用 `FlushAsync`。存储 await 不捕获 UI 上下文，取得写锁后读取最新待保存状态，避免同步兼容入口死锁或较旧保存覆盖较新状态；保持 v5 内容格式。
 - `LatestRequestRunner` 串行执行主窗口用量刷新，只保留最新等待请求；查询带版本，过期请求的结果被丢弃。协调器在成功、异常及取消后恢复空闲，生命周期取消后不再接收新请求。回调在请求方的同步上下文开始执行。
 

@@ -131,7 +131,7 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
                 DashStyle = DashStyles.Dash
             };
             drawingContext.DrawLine(averagePen, new Point(plotRect.Left, averageY), new Point(plotRect.Right, averageY));
-            DrawText(drawingContext, $"100%→0% 均值 {FormatMoney(average)}", 11,
+            DrawText(drawingContext, $"本期分段外推 {FormatMoney(average)}", 11,
                 new SolidColorBrush(Color.FromRgb(20, 125, 112)),
                 new Point(plotRect.Right - 4, averageY - 5), TextAlignment.Right);
         }
@@ -139,6 +139,7 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
         DrawModelRail(drawingContext, analysis.Bands, plotRect);
 
         Point? previous = null;
+        var previousWasInterpolated = false;
         foreach (var band in analysis.Bands)
         {
             if (band.EstimatedFullQuotaCost is not { } estimate) continue;
@@ -158,13 +159,21 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
                 3);
             if (previous is { } previousPoint)
             {
-                drawingContext.DrawLine(new Pen(lineBrush, selected ? 3.2 : 2.2), previousPoint, center);
+                var connector = new Pen(lineBrush, selected ? 3.2 : 2.2);
+                if (band.IsInterpolated || previousWasInterpolated) connector.DashStyle = DashStyles.Dot;
+                drawingContext.DrawLine(connector, previousPoint, center);
             }
 
-            drawingContext.DrawEllipse(Brushes.White, new Pen(lineBrush, selected ? 3.4 : 2.4), center,
-                selected ? 6.5 : 5, selected ? 6.5 : 5);
+            var markerPen = new Pen(lineBrush, selected ? 3.4 : 2.4);
+            var markerRadius = selected ? 6.5 : 5;
+            if (band.IsInterpolated)
+                drawingContext.DrawRectangle(Brushes.White, markerPen,
+                    new Rect(center.X - markerRadius, center.Y - markerRadius, markerRadius * 2, markerRadius * 2));
+            else
+                drawingContext.DrawEllipse(Brushes.White, markerPen, center, markerRadius, markerRadius);
             hitAreas.Add((new Rect(Math.Min(x1, x2), plotRect.Top, Math.Max(8, Math.Abs(x2 - x1)), plotRect.Height), band));
             previous = center;
+            previousWasInterpolated = band.IsInterpolated;
         }
 
         DrawText(drawingContext, "局部 100% 折算 ($)", 12,
@@ -251,12 +260,15 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
         var mix = string.Join(" / ", band.Models.OrderByDescending(item => item.EquivalentCost).Select(item =>
             $"{QuotaCycleModelPalette.ShortName(item.ModelId)} " +
             (item.IsPriced ? $"{item.CostSharePercent:N0}%" : "未计价")));
+        var evidenceNote = band.IsInterpolated ? "\n此分段含插值，代价按额度变化比例分配。"
+            : band.UsedFromPercent == 0m ? "\n重置首段包含归零边界，模型校准从内部完整区间起算。" : "";
         return
             $"剩余 {band.RemainingFromPercent:N1}% → {band.RemainingToPercent:N1}%\n" +
             $"{band.StartLocal:MM-dd HH:mm} – {band.EndLocal:MM-dd HH:mm}\n" +
             $"主导 {QuotaCycleModelPalette.ShortName(band.CostDominantModel)} · 代价占比 {mix}\n" +
             $"掉 {band.QuotaDropPercent:N2}% · {band.Tokens / 1_000_000d:N3}M tokens\n" +
-            $"本段 {FormatMoney(band.EquivalentCost)} · 100%≈{FormatMoney(band.EstimatedFullQuotaCost ?? 0m)}";
+            $"本段 {FormatMoney(band.EquivalentCost)} · 100%≈{FormatMoney(band.EstimatedFullQuotaCost ?? 0m)}" +
+            evidenceNote;
     }
 
     private static double MapUsed(decimal usedPercent, Rect plotRect) =>

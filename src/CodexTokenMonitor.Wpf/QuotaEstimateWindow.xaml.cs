@@ -12,11 +12,9 @@ public partial class QuotaEstimateWindow : Window
     private IReadOnlyList<CodexQuotaCycle> loadedWeeklyPeriods;
     private QuotaEstimateLoadResult? loadedEstimateResult;
     private ResetOpportunitySummary? loadedResetSummary;
-    private string? lastManualResult;
     private string? loadFailureStatus;
     private string? loadFailureDetail;
     private bool isLoading;
-    private bool isManualEstimating;
     private bool isLocatingPeriod;
 
     internal QuotaEstimateWindow(
@@ -326,65 +324,6 @@ public partial class QuotaEstimateWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         });
-    }
-
-    private async void ManualEstimateButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (isManualEstimating || querySession.IsStopping) return;
-        isManualEstimating = true;
-        ManualEstimateButton.IsEnabled = false;
-        if (lastManualResult is null) ManualResultText.Text = "正在估算...";
-
-        try
-        {
-            var fromRemaining = ManualFromBox.Value ?? 90m;
-            var toRemaining = ManualToBox.Value ?? 85m;
-            var result = await querySession.RunAsync(
-                "手动额度估算",
-                token => QuotaEstimateCalculator.BuildManualWeekEstimate(
-                    currentQuota,
-                    fromRemaining,
-                    toRemaining,
-                    token),
-                requiresSharedIo: false);
-            if (querySession.IsStopping || !IsLoaded)
-            {
-                return;
-            }
-
-            if (result.CacheWarnings.Count > 0)
-            {
-                var warning = CacheFailureText.Summary(result.CacheWarnings, lastManualResult is not null);
-                ManualResultText.Text = lastManualResult is null ? warning : $"{lastManualResult}{Environment.NewLine}{warning}";
-                ManualResultText.ToolTip = CacheFailureText.Detail(result.CacheWarnings);
-                return;
-            }
-
-            lastManualResult = result.Value;
-            ManualResultText.Text = result.Value;
-            ManualResultText.ToolTip = null;
-        }
-        catch (OperationCanceledException)
-        {
-            // Closing the session cancels this query without publishing a result.
-        }
-        catch (Exception ex)
-        {
-            if (!querySession.IsStopping && IsLoaded)
-            {
-                var failure = FailureSummary(null, ex, lastManualResult is not null);
-                ManualResultText.Text = lastManualResult is null ? failure : $"{lastManualResult}{Environment.NewLine}{failure}";
-                ManualResultText.ToolTip = ex.ToString();
-            }
-        }
-        finally
-        {
-            isManualEstimating = false;
-            if (!querySession.IsStopping && IsLoaded)
-            {
-                ManualEstimateButton.IsEnabled = true;
-            }
-        }
     }
 
     private void QuotaCurveButton_Click(object sender, RoutedEventArgs e)

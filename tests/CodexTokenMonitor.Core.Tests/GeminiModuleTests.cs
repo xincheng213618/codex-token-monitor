@@ -173,37 +173,43 @@ public sealed class GeminiModuleTests : IDisposable
         Assert.True(subAgent.Agent.IsSubagent);
     }
 
-    [Fact]
-    public void Pricing_MatchesGemini4EffortVariantsUpgradesPlaceholdersAndDiscoversCustomModels()
+    [Theory]
+    [InlineData("gemini-4-carbon")]
+    [InlineData("gemini-4-argon")]
+    public void Pricing_MatchesGemini4EffortVariantsUpgradesPlaceholdersAndDiscoversCustomModels(string modelId)
     {
         using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "price-cache"));
         var settings = PriceSettingsStore.Defaults();
         Assert.Equal(("Google", "Gemini 4 Carbon"), (settings.GeminiPresets[0].Provider, settings.GeminiPresets[0].Model));
+        var standard = Assert.Single(settings.GeminiPresets, p => p.ModelId == modelId);
+        Assert.Equal((4m, 0.20m, 20m), (standard.UncachedInput, standard.CachedInput, standard.Output));
+        Assert.Null(standard.CacheWriteInput);
+        Assert.Equal(4m, standard.EffectiveCacheWriteInput);
 
-        // Verify untouched 0x placeholder for gemini-4-carbon-medium upgrades automatically to $2 / $0.10 / $10.
+        var alias = modelId + "-medium";
         settings.GeminiPresets.Add(new PricePreset
         {
             Group = PricePresetGroups.Gemini, Provider = "Google",
-            Model = "gemini-4-carbon-medium", ModelId = "gemini-4-carbon-medium",
+            Model = alias, ModelId = alias,
             CurrencySymbol = "$", UnitLabel = "USD / 1M tokens", Divisor = 1_000_000m,
             UncachedInput = 0, CachedInput = 0, CacheWriteInput = 0, Output = 0,
             Source = CodexModelCost.PlaceholderPriceSource
         });
         var normalized = PriceSettingsStore.Normalize(settings);
-        var upgraded = Assert.Single(normalized.GeminiPresets, p => p.ModelId == "gemini-4-carbon-medium");
-        Assert.Equal(2.00m, upgraded.UncachedInput);
-        Assert.Equal(0.10m, upgraded.CachedInput);
-        Assert.Equal(10.00m, upgraded.Output);
+        var upgraded = Assert.Single(normalized.GeminiPresets, p => p.ModelId == alias);
+        Assert.Equal((4m, 0.20m, 20m), (upgraded.UncachedInput, upgraded.CachedInput, upgraded.Output));
+        Assert.Null(upgraded.CacheWriteInput);
         PriceSettingsStore.Save(normalized);
 
         var bucket = new TokenUsageBucket { StartLocal = new DateTimeOffset(2026, 11, 24, 0, 0, 0, TimeSpan.FromHours(8)) };
-        // gemini-4-carbon-high hits gemini-4-carbon via FamilyKey: 0.5M uncached * $2 + 1.0M cached * $0.10 + 0.1M output * $10 = 1.00 + 0.10 + 1.00 = $2.10
-        bucket.Add(new TokenUsageEvent(bucket.StartLocal.AddHours(1), 1_500_000, 1_000_000, 100_000, 0, 1_600_000, "e1", ModelId: "gemini-4-carbon-high"));
+        // The high effort variant uses the family rate, including the standard input rate for cache writes.
+        bucket.Add(new TokenUsageEvent(bucket.StartLocal.AddHours(1), 1_500_000, 1_000_000, 100_000, 0, 1_600_000,
+            "e1", CacheWriteInputTokens: 200_000, ModelId: modelId + "-high"));
         bucket.Add(new TokenUsageEvent(bucket.StartLocal.AddHours(2), 500_000, 0, 50_000, 0, 550_000, "e2", ModelId: "gemini-experimental-next"));
 
         var initialEstimate = CodexModelCost.Estimate(bucket, PricePresetGroups.Gemini);
         Assert.False(initialEstimate.IsComplete);
-        Assert.Equal(2.10m, initialEstimate.KnownCost);
+        Assert.Equal(4.20m, initialEstimate.KnownCost);
         Assert.Equal(1, initialEstimate.UnpricedEvents);
 
         var added = CodexModelCost.AddMissingGeminiPresets(normalized, bucket.ModelUsage.Keys);
@@ -224,7 +230,7 @@ public sealed class GeminiModuleTests : IDisposable
         var reset5h = now.AddHours(3);
         var reset7d = now.AddDays(4);
 
-        // 1M uncached * $2 + 0.2M output * $10 = $4.00 Gemini 4 Carbon spend at 9:30.
+        // 1M uncached at $4 plus 0.2M output at $20 is $8.00 in API-equivalent usage.
         File.WriteAllLines(Path.Combine(agyDir, "transcript.jsonl"),
         [
             JsonSerializer.Serialize(new
@@ -262,14 +268,14 @@ public sealed class GeminiModuleTests : IDisposable
         var weekRef = GeminiQuotaReferenceCalculator.Estimate(ClaudeQuotaWindowKind.Week, snapshot.WeekWindow, readings);
         Assert.NotNull(fiveRef);
         Assert.NotNull(weekRef);
-        // $4.00 / 20% = $20.00 (5h full capacity); $4.00 / 10% = $40.00 (7d full capacity)
-        Assert.Equal(20.00m, fiveRef!.TotalCostUsd);
-        Assert.Equal(40.00m, weekRef!.TotalCostUsd);
+        // $8.00 at 20% implies $40.00 for 5h, and at 10% implies $80.00 for 7d.
+        Assert.Equal(40.00m, fiveRef!.TotalCostUsd);
+        Assert.Equal(80.00m, weekRef!.TotalCostUsd);
 
         var cycles = GeminiQuotaCycleHistory.Read(now, homeOverride: geminiHome);
         var currentCycle = Assert.Single(cycles);
         Assert.True(currentCycle.IsCurrent);
-        Assert.Equal(40.00m, currentCycle.FullReferenceUsd);
+        Assert.Equal(80.00m, currentCycle.FullReferenceUsd);
     }
 
     [Fact]
@@ -460,7 +466,7 @@ public sealed class GeminiModuleTests : IDisposable
         var t2 = new DateTimeOffset(2026, 11, 26, 18, 10, 0, TimeSpan.FromHours(8));
         var reset2 = new DateTimeOffset(2026, 12, 3, 16, 0, 0, TimeSpan.FromHours(8));
 
-        // Usage in cycle 1 ($4.00) and usage in cycle 2 ($2.00).
+        // Usage in cycle 1 ($8.00) and usage in cycle 2 ($4.00).
         File.WriteAllLines(Path.Combine(agyDir, "transcript.jsonl"),
         [
             JsonSerializer.Serialize(new
@@ -508,14 +514,14 @@ public sealed class GeminiModuleTests : IDisposable
         Assert.Equal(reset1.AddDays(-7), previous.Start);
         Assert.Equal(reset2.AddDays(-7), previous.End);
         Assert.Equal(27, previous.MaxUsedPercent);
-        Assert.Equal(4.00m, previous.ApiCostUsd);
+        Assert.Equal(8.00m, previous.ApiCostUsd);
 
         Assert.Equal(reset2.AddDays(-7), current.Start);
         Assert.Equal(reset2, current.End);
         Assert.Equal(5, current.MaxUsedPercent);
-        Assert.Equal(2.00m, current.ApiCostUsd);
-        // $2.00 / 5% = $40.00 full reference
-        Assert.Equal(40.00m, current.FullReferenceUsd);
+        Assert.Equal(4.00m, current.ApiCostUsd);
+        // $4.00 at 5% implies an $80.00 full reference.
+        Assert.Equal(80.00m, current.FullReferenceUsd);
 
         // 3) Verify cycle analysis, cost curve, and manual interval estimator all work on Gemini cycles.
         var analysisSource = new GeminiQuotaAnalysisSource(geminiHome);
@@ -528,7 +534,7 @@ public sealed class GeminiModuleTests : IDisposable
 
         var liveActivity = GeminiActivityReader.ReadCurrent(t2.Date, t2.AddMinutes(5), t2.AddMinutes(5), homeOverride: geminiHome);
         var manualText = GeminiManualWeekEstimator.Build(liveActivity.WeekWindow, cycles, 100m, 95m, homeOverride: geminiHome);
-        Assert.Contains("$40", manualText);
+        Assert.Contains("$80", manualText);
 
         // 4) Also verify mid-week reset where ResetAt stays identical (e.g., server clears used% to 0% keeping reset2).
         var t3 = t2.AddHours(3);

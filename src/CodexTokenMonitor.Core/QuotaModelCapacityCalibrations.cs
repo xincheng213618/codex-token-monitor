@@ -5,7 +5,8 @@ internal enum QuotaModelCapacitySource
     CurrentPeriodApproved,
     CurrentPeriodBlended,
     PreviousPeriodApproved,
-    CurrentPeriodInferred
+    CurrentPeriodInferred,
+    RecentAstraObserved
 }
 
 internal sealed record QuotaModelCapacityEstimate(
@@ -25,7 +26,10 @@ internal sealed record QuotaModelCapacityEstimate(
 
 internal sealed record QuotaModelCapacityReport(
     string PlanName,
-    IReadOnlyList<QuotaModelCapacityEstimate> Estimates);
+    IReadOnlyList<QuotaModelCapacityEstimate> Estimates)
+{
+    public AstraRecentQuotaCapacity? AstraRecent { get; init; }
+}
 
 internal static class QuotaModelCapacityEstimator
 {
@@ -43,7 +47,7 @@ internal static class QuotaModelCapacityEstimator
             .Select(item => CodexModelCost.ModelKey(item.ModelId))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var samples = new Dictionary<string, List<decimal>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var band in result.Bands)
+        foreach (var band in result.ObservedBands)
         {
             if (band.QuotaDropPercent < MinimumBandDropPercent ||
                 band.EstimatedFullQuotaCost is not { } estimate || estimate <= 0m)
@@ -92,7 +96,7 @@ internal static class QuotaModelCapacityEstimator
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var samples = new Dictionary<string, List<InferredCapacitySample>>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var band in result.Bands)
+        foreach (var band in result.ObservedBands)
         {
             if (band.QuotaDropPercent < MinimumBandDropPercent ||
                 band.Models.Any(item => !item.IsPriced && item.QuotaSharePercent > 0m))
@@ -182,7 +186,7 @@ internal static class QuotaModelCapacityEstimator
             _ => new List<MixedContribution>(),
             StringComparer.OrdinalIgnoreCase);
 
-        foreach (var band in result.Bands)
+        foreach (var band in result.ObservedBands)
         {
             if (band.QuotaDropPercent < MinimumBandDropPercent ||
                 band.EstimatedFullQuotaCost is not { } observedCapacity || observedCapacity <= 0m ||

@@ -170,6 +170,80 @@ public sealed class PriceSettingsStoreRecoveryTests
         Assert.Equal("New profile", PriceSettingsStore.Current.GptName);
     }
 
+    [Theory]
+    [InlineData("gemini-4-carbon", "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取；12月1日起标准价 $4/$0.20/$20）：https://ai.google.dev/gemini-api/docs/pricing")]
+    [InlineData("gemini-4-argon", "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing")]
+    public void GeminiDecemberPricingMigratesSavedDefaultsAndEffortAliasesWithoutOverwritingCustomPrices(
+        string modelId, string oldSource)
+    {
+        using var isolated = new IsolatedSettings();
+        using var diagnostics = CacheOperationDiagnostics.Begin();
+        var settings = PriceSettingsStore.Defaults();
+        foreach (var group in PricePresetGroups.All)
+        {
+            var preset = settings.PresetsForGroup(group).Single(item => item.ModelId == modelId);
+            preset.UncachedInput = 2m;
+            preset.CachedInput = 0.10m;
+            preset.CacheWriteInput = 2m;
+            preset.Output = 10m;
+            preset.Source = oldSource;
+        }
+
+        var family = settings.GeminiPresets.Single(item => item.ModelId == modelId);
+        var alias = AddEffortAlias("-medium");
+        var editedOutput = AddEffortAlias("-high");
+        editedOutput.Output = 12m;
+        var editedSource = AddEffortAlias("-low");
+        editedSource.Source = "手动设置";
+        var clearedCacheWrite = AddEffortAlias("-xhigh");
+        clearedCacheWrite.CacheWriteInput = null;
+        settings.DisplaySlots[PricePresetGroups.Gemini] = [alias.SelectionKey, "", family.SelectionKey];
+        File.WriteAllText(isolated.Path, JsonSerializer.Serialize(settings));
+
+        var loaded = PriceSettingsStore.Load(forceReload: true);
+
+        Assert.Empty(diagnostics.Warnings);
+        Assert.Equal(settings.DisplaySlotsForGroup(PricePresetGroups.Gemini),
+            loaded.DisplaySlotsForGroup(PricePresetGroups.Gemini));
+        AssertMigration(loaded);
+        AssertMigration(JsonSerializer.Deserialize<PriceSettings>(File.ReadAllText(isolated.Path))!);
+
+        PricePreset AddEffortAlias(string suffix)
+        {
+            var preset = family.Clone();
+            preset.Model = preset.ModelId = modelId + suffix;
+            settings.GeminiPresets.Add(preset);
+            return preset;
+        }
+
+        void AssertMigration(PriceSettings migrated)
+        {
+            foreach (var group in PricePresetGroups.All)
+            {
+                var upgraded = Assert.Single(migrated.PresetsForGroup(group), item => item.ModelId == modelId);
+                AssertCurrentRate(upgraded);
+            }
+
+            var upgradedAlias = Assert.Single(migrated.GeminiPresets, item => item.ModelId == alias.ModelId);
+            Assert.Equal(alias.Model, upgradedAlias.Model);
+            AssertCurrentRate(upgradedAlias);
+            foreach (var custom in new[] { editedOutput, editedSource, clearedCacheWrite })
+            {
+                var preserved = Assert.Single(migrated.GeminiPresets, item => item.ModelId == custom.ModelId);
+                Assert.Equal((custom.UncachedInput, custom.CachedInput, custom.CacheWriteInput, custom.Output, custom.Source),
+                    (preserved.UncachedInput, preserved.CachedInput, preserved.CacheWriteInput, preserved.Output, preserved.Source));
+            }
+        }
+
+        static void AssertCurrentRate(PricePreset preset)
+        {
+            Assert.Equal((4m, 0.20m, 20m), (preset.UncachedInput, preset.CachedInput, preset.Output));
+            Assert.Null(preset.CacheWriteInput);
+            Assert.Equal(4m, preset.EffectiveCacheWriteInput);
+            Assert.Contains("2026-12-01", preset.Source);
+        }
+    }
+
     [Fact]
     public async Task ParallelRootsKeepIndependentCurrentPricesAndRecoveryState()
     {

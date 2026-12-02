@@ -464,6 +464,10 @@ internal sealed class CodexUsageReader
             .ToArray();
     }
 
+    internal IReadOnlyList<CodexQuotaSnapshot> ReadObservedWeeklyQuotaSnapshots(
+        DateTimeOffset startLocal, DateTimeOffset endLocal, CancellationToken token) =>
+        PrepareQuotaTimelineSources(ReadCachedAndHistoricalQuotaSnapshots(startLocal, endLocal, token), token);
+
     private IReadOnlyList<CodexQuotaSnapshot> MergeQuotaSnapshotHistory(
         IReadOnlyList<CodexQuotaSnapshot> cached,
         DateTimeOffset startLocal,

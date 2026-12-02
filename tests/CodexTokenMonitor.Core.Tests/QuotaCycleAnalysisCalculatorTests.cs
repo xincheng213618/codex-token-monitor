@@ -163,6 +163,79 @@ public sealed class QuotaCycleAnalysisCalculatorTests
     }
 
     [Fact]
+    public void SingleObservedJumpCannotEstablishVolatilityAcrossInterpolatedBands()
+    {
+        var result = QuotaCycleAnalysisCalculator.BuildFromSamples(
+            Period(),
+            new[]
+            {
+                Sample(0, 0m, Bucket("model-a", 0)),
+                Sample(1, 5m, Bucket("model-a", 57)),
+                Sample(2, 5m, Bucket("model-b", 5))
+            },
+            bandSizePercent: 1m,
+            priceCatalog: Catalog(),
+            keepPendingUsageSeparate: true);
+
+        Assert.Equal(5, result.Bands.Count);
+        Assert.All(result.Bands, band =>
+        {
+            Assert.True(band.IsInterpolated);
+            Assert.Equal(1_140m, band.EstimatedFullQuotaCost);
+        });
+        Assert.Empty(result.ObservedBands);
+        Assert.False(result.IsVolatilityMeasured);
+        Assert.Equal(1_140m, result.EstimatedFullQuotaCost);
+        Assert.Equal(62m, result.EquivalentCost);
+        Assert.Equal(62, result.Tokens);
+        Assert.Equal(57, result.Models.Single(model => model.ModelId == "model-a").Tokens);
+        Assert.Equal(5m, result.PendingCost);
+        Assert.Equal(5, result.PendingTokens);
+        Assert.Equal(5m, result.Models.Single(model => model.ModelId == "model-b").EquivalentCost);
+    }
+
+    [Fact]
+    public void PendingUsageIsReportedBeforeFirstObservedQuotaDrop()
+    {
+        var result = QuotaCycleAnalysisCalculator.BuildFromSamples(
+            Period(),
+            new[]
+            {
+                Sample(0, 0m, Bucket("model-a", 0)),
+                Sample(1, 0m, Bucket("model-a", 10))
+            },
+            priceCatalog: Catalog(),
+            keepPendingUsageSeparate: true);
+
+        Assert.False(result.HasData);
+        Assert.Null(result.EstimatedFullQuotaCost);
+        Assert.Equal(10, result.Tokens);
+        Assert.Equal(10m, result.EquivalentCost);
+        Assert.Equal(10, result.PendingTokens);
+        Assert.Equal(10m, result.PendingCost);
+        Assert.Equal(10, Assert.Single(result.Models).Tokens);
+    }
+
+    [Fact]
+    public void InterpolatedInternalJumpDoesNotTrainMultipleCalibrationBands()
+    {
+        var evidence = QuotaCycleAnalysisCalculator.BuildCalibrationFromSamples(
+            Period(),
+            new[]
+            {
+                Sample(0, 0m, Bucket("model-a", 0)),
+                Sample(1, 1m, Bucket("model-a", 10)),
+                Sample(2, 16m, Bucket("model-a", 150))
+            },
+            priceCatalog: Catalog());
+
+        Assert.Empty(evidence.ObservedBands);
+        Assert.Empty(QuotaModelCapacityEstimator.EstimatePureModels(evidence));
+        Assert.Empty(RobustQuotaModelCapacityEstimator.RegressCurrentPeriod(evidence,
+            new[] { HistoricalEstimate("model-a", 1_000m, Start.AddDays(-7)) }));
+    }
+
+    [Fact]
     public void EstimatePureModelsTreatsNinetyNinePercentAsPureAndAveragesBands()
     {
         var result = ResultWithBands(

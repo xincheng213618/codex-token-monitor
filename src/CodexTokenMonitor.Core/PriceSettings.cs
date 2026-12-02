@@ -198,6 +198,7 @@ internal sealed class PricePreset
     public const string HunyuanHy4PriceSource = "腾讯混元 Hy4 preview 官方价格（2026-08-28 发布；输入 6 元 / 输出 18 元 / 缓存命中 0.3 元 每百万 tokens）：https://hy.tencent.com/research/hy4-preview";
     public const string QoderAutoPriceSource = "Qoder 会话日志只记录内部路由 id（auto / qfmodel），没有公开 API 单价；按订阅额度折算 ¥99 / 110亿 token = ¥0.009 每百万（可编辑）";
     public const string GeminiPriceSource = "Google Gemini Developer API 标准短上下文价（≤200K tokens）：https://ai.google.dev/gemini-api/docs/pricing";
+    public const string Gemini4StandardPriceSource = "Google Gemini Developer API 标准价（2026-12-01 起；仅支持隐式缓存）：https://aistudio.google.com/docs/pricing";
     public string Group { get; set; } = "";
     public string Provider { get; set; } = "";
     public string Model { get; set; } = "";
@@ -332,10 +333,8 @@ internal sealed class PricePreset
             Preset("Claude", "Opus 4.6 Fast", "$", "USD / 1M tokens", 1_000_000m, 30.00m, 3.00m, 150.00m, "Anthropic fast mode reference", cacheWrite: 37.50m),
             Preset("xAI", "Grok 4.3", "$", "USD / 1M tokens", 1_000_000m, 1.25m, 0.25m, 2.50m, "xAI model pricing"),
             Preset("xAI", "Grok Build 0.1", "$", "USD / 1M tokens", 1_000_000m, 1.00m, 0.00m, 2.00m, "xAI coding reference"),
-            Preset("Google", "Gemini 4 Carbon", "$", "USD / 1M tokens", 1_000_000m, 2.00m, 0.10m, 10.00m,
-                "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取；12月1日起标准价 $4/$0.20/$20）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 2.00m),
-            Preset("Google", "Gemini 4 Argon", "$", "USD / 1M tokens", 1_000_000m, 2.00m, 0.10m, 10.00m,
-                "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 2.00m),
+            Preset("Google", "Gemini 4 Carbon", "$", "USD / 1M tokens", 1_000_000m, 4.00m, 0.20m, 20.00m, Gemini4StandardPriceSource),
+            Preset("Google", "Gemini 4 Argon", "$", "USD / 1M tokens", 1_000_000m, 4.00m, 0.20m, 20.00m, Gemini4StandardPriceSource),
             Preset("Google", "Gemini 4 Neon", "$", "USD / 1M tokens", 1_000_000m, 3.00m, 0.15m, 15.00m,
                 "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 3.00m),
             Preset("Google", "Gemini 4 Hydrogen", "$", "USD / 1M tokens", 1_000_000m, 1.50m, 0.075m, 7.50m,
@@ -498,6 +497,8 @@ internal static class PriceSettingsStore
     private const string FolderName = "CodexTokenMonitor";
     private const string FileName = "price-settings.json";
     private const string Hy4PreviewModelName = "Hy4 Preview";
+    private const string CarbonIntroPriceSource = "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取；12月1日起标准价 $4/$0.20/$20）：https://ai.google.dev/gemini-api/docs/pricing";
+    private const string ArgonIntroPriceSource = "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing";
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly object SyncRoot = new();
     private static readonly Dictionary<string, SettingsState> States = new(StringComparer.OrdinalIgnoreCase);
@@ -1020,6 +1021,7 @@ internal static class PriceSettingsStore
         };
 
         RefreshOldOpenAiDefault(normalized);
+        RefreshGemini4IntroPrice(normalized);
         // Earlier builds discover new model ids as zero-price placeholders.
         // Replace only untouched placeholders so they cannot shadow the published tariff.
         if (normalized.Provider == "OpenAI" && CodexModelCost.IsPending(normalized))
@@ -1099,6 +1101,34 @@ internal static class PriceSettingsStore
         }
 
         return normalized;
+    }
+
+    private static void RefreshGemini4IntroPrice(PricePreset preset)
+    {
+        // Match the complete shipped tariff, including its source. Older builds
+        // also copied it to discovered effort aliases with their original IDs.
+        if (preset.Provider != "Google" || preset.CurrencySymbol != "$" || preset.UnitLabel != "USD / 1M tokens" ||
+            preset.Divisor != 1_000_000m || preset.Schedule != PriceSchedule.Flat ||
+            preset.UncachedInput != 2m || preset.CachedInput != 0.10m || preset.Output != 10m || preset.CacheWriteInput != 2m)
+        {
+            return;
+        }
+
+        var family = CodexModelCost.FamilyKey(preset.ModelId);
+        var previousSource = family switch
+        {
+            "gemini-4-carbon" => CarbonIntroPriceSource,
+            "gemini-4-argon" => ArgonIntroPriceSource,
+            _ => null
+        };
+        if (preset.Source != previousSource) return;
+
+        var current = PricePreset.Defaults().Single(item => item.ModelId == family);
+        preset.UncachedInput = current.UncachedInput;
+        preset.CachedInput = current.CachedInput;
+        preset.CacheWriteInput = current.CacheWriteInput;
+        preset.Output = current.Output;
+        preset.Source = current.Source;
     }
 
     private static void RefreshOldOpenAiDefault(PricePreset preset)

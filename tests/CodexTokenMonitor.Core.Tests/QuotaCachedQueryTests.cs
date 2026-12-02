@@ -100,7 +100,8 @@ public sealed class QuotaCachedQueryTests
             UsageAt(30, 1_000_000, "at-second-transition"),
             UsageAt(50, 4_000_000, "missing-level"),
             UsageAt(60, 4_000_000, "at-jump"),
-            UsageAt(70, 2_000_000, "before-snapshot-without-usage")
+            UsageAt(70, 2_000_000, "before-snapshot-without-usage"),
+            UsageAt(85, 3_000_000, "pending-after-last-transition")
         };
         var bucket = new TokenUsageBucket { StartLocal = Day };
         foreach (var item in events) bucket.Add(item);
@@ -123,7 +124,16 @@ public sealed class QuotaCachedQueryTests
         var result = QuotaCycleAnalysisCalculator.BuildCached(period, currentWeek: null, bandSizePercent: 1m);
 
         Assert.Equal(5m, result.ObservedQuotaDropPercent);
-        Assert.Equal(21_000_000, result.Tokens);
+        Assert.Equal(24_000_000, result.Tokens);
+        Assert.Equal(48m, result.EquivalentCost);
+        Assert.Equal(24_000_000, Assert.Single(result.Models).Tokens);
+        Assert.Equal(3_000_000, result.PendingTokens);
+        Assert.Equal(6m, result.PendingCost);
+        Assert.Equal(840m, result.EstimatedFullQuotaCost);
+        Assert.True(result.IsVolatilityMeasured);
+        Assert.False(result.Bands[^1].IsInterpolated);
+        Assert.Equal(400m, result.Bands[^1].EstimatedFullQuotaCost);
+        Assert.Equal(new[] { 2, 3 }, result.Bands.Where(band => band.IsInterpolated).Select(band => band.BandIndex));
         Assert.Equal(new long[] { 6_000_000, 5_000_000, 4_000_000, 4_000_000, 2_000_000 },
             result.Bands.Select(band => band.Tokens).ToArray());
         Assert.Equal(new[] { 0, 20, 30, 45, 60 }.Select(minutes => Day.AddMinutes(minutes)),

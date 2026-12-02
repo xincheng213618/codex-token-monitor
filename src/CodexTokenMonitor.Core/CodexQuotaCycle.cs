@@ -565,7 +565,7 @@ internal sealed class CodexQuotaCycleReader
             isCurrent));
     }
 
-    private static bool StartsNewQuotaCycle(CodexQuotaSnapshot previous, CodexQuotaSnapshot current)
+    internal static bool StartsNewQuotaCycle(CodexQuotaSnapshot previous, CodexQuotaSnapshot current)
     {
         if (previous.WeekUsedPercent is not { } previousUsed ||
             current.WeekUsedPercent is not { } currentUsed)

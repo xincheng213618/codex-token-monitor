@@ -102,7 +102,7 @@
             </Border>
             <Border Grid.Column="3" Style="{StaticResource Card}" Margin="6,0">
                 <StackPanel>
-                    <TextBlock x:Name="VolatilityCaptionText" Style="{StaticResource MetricLabel}" Text="5% 分段波动" />
+                    <TextBlock x:Name="VolatilityCaptionText" Style="{StaticResource MetricLabel}" Text="实测分段波动" />
                     <TextBlock x:Name="VolatilityValue" Style="{StaticResource MetricValue}" Text="-" />
                     <TextBlock x:Name="VolatilityNote" Style="{StaticResource MetricNote}" Text="局部折算离散程度" />
                 </StackPanel>
@@ -148,6 +148,9 @@
                     <Grid Grid.Row="1">
                         <ContentControl x:Name="ChartHost" />
                         <local:QuotaConsumptionTimelineView x:Name="ConsumptionTimelineView" Visibility="Collapsed" />
+                        <TextBlock x:Name="ChartPendingText" Style="{StaticResource SectionDescription}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12"
+                                   Text="额度观测补齐后显示分段曲线" Visibility="Collapsed" />
                     </Grid>
                 </Grid>
             </Border>
@@ -261,6 +264,7 @@
             <DataGrid.Columns>
                 <DataGridTextColumn Header="级" Binding="{Binding Level}" Width="52" />
                 <DataGridTextColumn Header="剩余额度" Binding="{Binding QuotaRange}" Width="116" />
+                <DataGridTextColumn Header="可信度" Binding="{Binding Reliability}" Width="78" />
                 <DataGridTextColumn x:Name="TimeRangeColumn" Header="发生时间" Binding="{Binding TimeRange}" Width="220" />
                 <DataGridTextColumn x:Name="ConsumptionTimeColumn" Header="消耗时段（北京时间）" Binding="{Binding ConsumptionTimeRange}" SortMemberPath="ConsumptionStart" Width="260" Visibility="Collapsed" />
                 <DataGridTextColumn x:Name="ConsumptionDurationColumn" Header="经过时间" Binding="{Binding ConsumptionDuration}" SortMemberPath="ConsumptionElapsed" Width="140" Visibility="Collapsed" />
@@ -273,7 +277,6 @@
                 <DataGridTextColumn Header="拟合 100%" Binding="{Binding FittedEstimate}" Width="104" ElementStyle="{StaticResource FitCellText}" />
                 <DataGridTextColumn Header="偏离拟合" Binding="{Binding FitDifference}" Width="88" ElementStyle="{StaticResource FitCellText}" />
                 <DataGridTextColumn Header="相对均值" Binding="{Binding Difference}" Width="88" ElementStyle="{StaticResource NumericCellText}" />
-                <DataGridTextColumn Header="可信度" Binding="{Binding Reliability}" Width="78" />
             </DataGrid.Columns>
         </DataGrid>
           </Grid>
@@ -285,7 +288,7 @@
             <StackPanel Margin="0,0,20,0">
                 <TextBlock x:Name="StatusText" Foreground="{StaticResource AccentBrush}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,5" />
                 <TextBlock Style="{StaticResource SectionDescription}"
-                       Text="分段按已记录的额度变化对齐，缺失的刻度按区间插值。折算金额用于比较用量和波动。" />
+                       Text="缺失刻度按观测区间插值。分段波动与最高、最低值按实测分段计算。" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                 <Button x:Name="RefreshAnalysisButton" Style="{StaticResource CloseButton}" Content="刷新数据"

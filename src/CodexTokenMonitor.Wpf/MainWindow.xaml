@@ -142,7 +142,7 @@
                         Grid.Column="6"
                         Style="{StaticResource PrimaryButton}"
                         Content="额度估算"
-                        ToolTip="查看当前窗口、手动区间和历史周期；可继续分析所选周期"
+                        ToolTip="查看当前额度和历史周期；可继续分析所选周期"
                         VerticalAlignment="Center"
                         Click="QuotaEstimateButton_Click" />
             </Grid>
