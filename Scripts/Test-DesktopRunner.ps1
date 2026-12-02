@@ -55,10 +55,11 @@ try {
     $fixtureChecks = @(
         @{ check = 'cached-windows-bypass-gate'; timelineBefore = 0; timelineAfter = 0 },
         @{ check = 'empty-known-period-fallback' },
-        @{ check = 'cached-windows-corruption-recovery' },
-        @{ check = 'manual-estimate-corruption-recovery' },
-        @{ check = 'cycle-corruption-recovery' },
-        @{ check = 'single-window-close'; dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true },
+        @{ check = 'cached-windows-corruption-recovery'; successfulObjectsPreservedDuringFailure = $true; tooltipsCleared = $true },
+        @{ check = 'estimate-opens-curve-on-demand'; embeddedCurveLoaded = $false; childRuntimeShared = $true },
+        @{ check = 'cycle-corruption-recovery'; sameTableAndChartPreservedDuringFailure = $true; tooltipCleared = $true },
+        @{ check = 'recent-astra-capacity'; preliminary = $true; calibrated = $true; fallback = $true },
+        @{ check = 'single-window-close'; cachedPreviewVisibleBehindGate = $true; previewDoesNotWriteTimeline = $true; dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true },
         @{ check = 'parent-shutdown'; childDrained = $true; latePublication = $false; newQueryRejected = $true },
         @{ check = 'isolation-and-exit'; isolatedRoot = $fixtureRoot; mainWindowConstructed = $false; sharingServerStarted = $false; allClosed = $true; appServerReads = 0 }
     )
@@ -79,13 +80,14 @@ try {
         Test-DesktopProbeReport -OutputDirectory $suiteRoot -Suite analysis -ProcessId 12345 -CoreHash ('A' * 64) -WpfHash ('B' * 64)
     }
     $valid = Verify
-    Check ($valid.BehaviorChecks -eq 8 -and $valid.Renders -eq 4) 'valid-synthetic-report'
+    Check ($valid.BehaviorChecks -eq $fixtureChecks.Count - $imageNames.Count -and $valid.Renders -eq $imageNames.Count) 'valid-synthetic-report'
     Rejects { Verify { param($r) $r.passed = 'true' } } 'did not pass' 'string-passed-is-not-success'
     Rejects { Verify { param($r) $r.error = 'failure' } } 'did not pass' 'error-cannot-accompany-success'
     Rejects { Verify { param($r) $r.processId = 1 } } 'different process' 'stale-report-process-rejected'
     Rejects { Verify { param($r) $r.coreSha256 = 'wrong' } } 'expected production' 'binary-mismatch-rejected'
     Rejects { Verify { param($r) $r.checks = @($r.checks | Where-Object check -NE 'parent-shutdown') } } 'Required behavior' 'missing-lifecycle-check-rejected'
     Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'parent-shutdown').latePublication = $true } } 'latePublication' 'late-result-cannot-pass'
+    Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'cycle-corruption-recovery').sameTableAndChartPreservedDuringFailure = $false } } 'sameTableAndChartPreservedDuringFailure' 'lost-cycle-data-cannot-pass'
     Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'isolation-and-exit').isolatedRoot = $root } } 'Fixture root escaped' 'external-fixture-root-rejected'
     Rejects { Verify { param($r) @($r.checks | Where-Object check -EQ 'render')[0].path = (Join-Path $root 'outside.png') } } 'Render path escaped' 'external-render-path-rejected'
     Rejects { Verify { param($r) @($r.checks | Where-Object check -EQ 'render')[0].width = 3 } } 'dimensions' 'wrong-render-dimensions-rejected'

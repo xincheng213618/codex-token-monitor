@@ -107,7 +107,8 @@ function Test-DesktopProbeReport {
         'speed' { @('independent-live-sampling', 'estimate-correction', 'empty-and-missing-timing', 'source-metric-and-peak',
             'history-index-and-export', 'history-corruption-repair', 'history-close', 'speed-window-close', 'isolation') }
         'analysis' { @('cached-windows-bypass-gate', 'empty-known-period-fallback', 'cached-windows-corruption-recovery',
-            'manual-estimate-corruption-recovery', 'single-window-close', 'cycle-corruption-recovery', 'parent-shutdown', 'isolation-and-exit') }
+            'estimate-opens-curve-on-demand', 'single-window-close', 'cycle-corruption-recovery', 'recent-astra-capacity',
+            'parent-shutdown', 'isolation-and-exit') }
         default { throw "Unknown suite $Suite" }
     }
     foreach ($name in $required) {
@@ -176,7 +177,14 @@ function Test-DesktopProbeReport {
             Assert-ProbeFlags $isolation @{ mainWindowConstructed = $false; sharingServerStarted = $false; allClosed = $true }
             Assert-ProbeCondition ($isolation.appServerReads -eq 0) 'Analysis probe accessed an account.'
             Assert-ProbeFlags (Get-ProbeCheck $report 'parent-shutdown') @{ childDrained = $true; latePublication = $false; newQueryRejected = $true }
-            Assert-ProbeFlags (Get-ProbeCheck $report 'single-window-close') @{ dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'single-window-close') @{
+                cachedPreviewVisibleBehindGate = $true; previewDoesNotWriteTimeline = $true
+                dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true
+            }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'estimate-opens-curve-on-demand') @{ embeddedCurveLoaded = $false; childRuntimeShared = $true }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'cached-windows-corruption-recovery') @{ successfulObjectsPreservedDuringFailure = $true; tooltipsCleared = $true }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'cycle-corruption-recovery') @{ sameTableAndChartPreservedDuringFailure = $true; tooltipCleared = $true }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'recent-astra-capacity') @{ preliminary = $true; calibrated = $true; fallback = $true }
             $cached = Get-ProbeCheck $report 'cached-windows-bypass-gate'
             Assert-ProbeCondition ($cached.timelineBefore -eq 0 -and $cached.timelineAfter -eq 0) 'Read-only curves persisted derived anchors.'
         }
