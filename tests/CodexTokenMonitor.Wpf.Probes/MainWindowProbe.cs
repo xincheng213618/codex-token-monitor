@@ -197,7 +197,7 @@ internal static partial class MainWindowProbe
             Select(window, codex, RangeMode.Day);
             await RefreshAndDrainAsync(window);
             await RenderContentAsync(window, Path.Combine(outputRoot, "wpf-architecture-probe.png"));
-            await CheckRealPriceCardsAsync(window, modules);
+            await CheckCostCardsAsync(window, modules);
             await CheckDayTimeZoneAsync(window, modules[UsageSource.ClaudeCode]);
             await CheckClaudeActivityPanelAsync(window, modules);
             await CheckStatusSpeedAsync(window, modules);
@@ -993,83 +993,60 @@ internal static partial class MainWindowProbe
             await shutdownTask.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private static async Task CheckRealPriceCardsAsync(MainWindow window, IReadOnlyDictionary<UsageSource, UsageSourceModule> modules)
+    private static async Task CheckCostCardsAsync(MainWindow window, IReadOnlyDictionary<UsageSource, UsageSourceModule> modules)
     {
-        var previousPlans = GetObject(window, "currentPlanSnapshot");
-        var zcodeModule = (ZCodeUsageModule)modules[UsageSource.ZCode];
-        var previousZCodeSnapshot = zcodeModule.CurrentQuotaSnapshot;
-        var previousZCodeSelection = zcodeModule.SelectedPlan;
-        Set(window, "currentPlanSnapshot", new[] { SubscriptionPlanStore.CreateMonthly(BeijingClock.Now.AddDays(-1), "Pro 20x") });
         try
         {
             foreach (var source in new[] { UsageSource.Codex, UsageSource.ZCode })
             {
                 var module = modules[source];
                 Select(window, module, RangeMode.Day);
-                if (source == UsageSource.ZCode)
-                {
-                    zcodeModule.CurrentQuotaSnapshot = null;
-                    zcodeModule.SelectedPlan = null;
-                }
+                var isCodex = source == UsageSource.Codex;
                 var summary = new TokenUsageSummary { StartLocal = SeedDay, EndLocal = SeedDay.AddHours(12) };
                 summary.Add(new TokenUsageEvent(SeedDay.AddHours(11), 3_299_000, 3_001_000, 34_000,
-                    6_520, 3_333_000, "real-price-fixture", ModelId: source == UsageSource.Codex ? "gpt-6-sol" : "GLM-5.3-Flash"));
-                if (source == UsageSource.Codex)
-                    summary.Add(new TokenUsageEvent(SeedDay.AddHours(11).AddMinutes(1), 990_000, 970_000, 10_000,
-                        3_000, 1_000_000, "real-price-61-sol-fixture", ModelId: "gpt-6.1-sol"));
-                var range = new SelectedRange(SeedDay, SeedDay.AddDays(1), "参考价界面样本", "样本明细", RangeMode.Day);
+                    6_520, 3_333_000, "cost-card-fixture", ModelId: isCodex ? "gpt-6-sol" : "GLM-5.3-Flash"));
+                var range = new SelectedRange(SeedDay, SeedDay.AddDays(1), "费用卡片样本", "样本明细", RangeMode.Day);
                 var result = new UsageQueryResult(summary, new[] { summary }, TimeSpan.FromMinutes(8), null, Array.Empty<CodexQuotaSnapshot>());
                 Invoke(window, "ApplySummary", range, result, module);
-                if (source == UsageSource.ZCode)
-                {
-                    // Match the live order: usage arrives before the asynchronous
-                    // quota snapshot, then the selected plan refreshes the card.
-                    module.StoreDisplay(range, result);
-                    zcodeModule.CurrentQuotaSnapshot = new ZCodeQuotaSnapshot(BeijingClock.Now,
-                        new[] { new ZCodeQuotaPlan("bigmodel-individual-coding-plan", "probe-lite",
-                            "GLM Coding Lite", null, "active", null, null, Array.Empty<ZCodeQuotaBalance>()) }, null);
-                    Invoke(window, "RefreshZCodeRealPriceCard", zcodeModule);
-                }
+                var estimate = isCodex ? CodexModelCost.Estimate(summary) : CodexModelCost.Estimate(summary, PricePresetGroups.ZCode);
+                Require(estimate.IsComplete && estimate.KnownCost > 0, "cost card fixture is priced");
                 var presets = PriceSettingsStore.DisplayPresetsForSource(source, count: 0).ToList();
+                var wideCardCount = 0;
                 foreach (var width in new[] { 1380, 1060 })
                 {
-                    await RenderContentAsync(window, Path.Combine(outputRoot, $"real-price-{source}-{width}.png"), width, () =>
+                    await RenderContentAsync(window, Path.Combine(outputRoot, $"cost-cards-{source}-{width}.png"), width, () =>
                     {
                         Invoke(window, "ApplyCostCards", presets, summary);
                         window.UpdateLayout();
                         var panel = Get<Panel>(window, "CostCardsPanel");
-                        Require(panel.Children.Count >= 2 && panel.Children[1] is CostCardControl { Tag: "real-price" }, "real price follows API equivalent card");
+                        var cards = panel.Children.Cast<CostCardControl>().ToArray();
+                        Require(cards.Length >= 2, "actual API cost and a model comparison remain visible");
                         if (width == 1380)
-                            Require(panel.Children.Count >= Math.Min(5, presets.Count + 2), "wide layout retains three comparison cards alongside both estimates");
-                        var card = (CostCardControl)panel.Children[1];
-                        var detail = ((TextBlock)card.ToolTip).Text;
-                        Require(detail.Contains("2026-09-27") && detail.Contains("real-api-pricing"), "real price provenance");
-                        Require(source == UsageSource.Codex ? detail.Contains("跨套餐参考") :
-                            detail.Contains("非高峰") && detail.Contains("GLM Coding Lite"), "source-specific pricing basis");
-                        if (source == UsageSource.ZCode)
-                            Require(Get<TextBlock>(card, "ModelText").Text.Contains("Lite ¥118"), "selected Lite plan is visible on card");
-                        if (source == UsageSource.Codex)
                         {
-                            Require(detail.Contains("本地额度实测补充快照：2026-10-02") && detail.Contains("gpt-6.1-sol"),
-                                "61 Sol local measurement has distinct provenance");
-                            Require(Get<TextBlock>(card, "ModelText").Text.Contains("本地实测") &&
-                                !Get<TextBlock>(card, "AmountText").Text.Contains('*'), "61 Sol is priced with local measurement caption");
+                            wideCardCount = cards.Length;
+                            Require(cards.Length >= Math.Min(4, presets.Count + 1), "wide layout keeps three model comparisons");
                         }
-                        Require(panel.Children.Cast<FrameworkElement>().Sum(child => child.Width + child.Margin.Left + child.Margin.Right)
+                        else
+                        {
+                            Require(cards.Length < wideCardCount, "narrow layout reduces the number of comparisons");
+                        }
+                        Require(Get<TextBlock>(cards[0], "ModelText").Text == "实际模型 · 标准 API 等价" &&
+                            Get<TextBlock>(cards[0], "AmountText").Text == estimate.Format(), "first card uses actual model API pricing");
+                        Require(cards.Skip(1).Select(card => Get<TextBlock>(card, "ModelText").Text)
+                            .SequenceEqual(presets.Take(cards.Length - 1).Select(preset => isCodex ? $"换用 {preset.Model}" : preset.Model)),
+                            "displayed comparison cards match configured models in order");
+                        Require(cards.Sum(card => card.Width + card.Margin.Left + card.Margin.Right)
                             <= Get<FrameworkElement>(window, "CostCardsViewport").ActualWidth + 1, "all cost cards fit viewport");
-                        Results.Add(new { check = "real-price-card", source = source.ToString(), width,
-                            cards = panel.Children.Count, amount = Get<TextBlock>(card, "AmountText").Text });
+                        Results.Add(new { check = "cost-card-layout", source = source.ToString(), width, cards = cards.Length });
                     });
                 }
                 var copied = (string)Invoke(window, "BuildClipboardSummary", module, range, result)!;
-                Require(copied.Contains("真实价格参考估算") && copied.Contains("数据快照"), "copied summary preserves reference meaning");
+                Require(copied.Contains("实际模型 API 等价费用") && copied.Contains("相同 Token 换模型费用估算") &&
+                    !copied.Contains("真实价格"), "copied summary includes only supported pricing views");
             }
         }
         finally
         {
-            Set(window, "currentPlanSnapshot", previousPlans);
-            zcodeModule.CurrentQuotaSnapshot = previousZCodeSnapshot;
-            zcodeModule.SelectedPlan = previousZCodeSelection;
             Select(window, modules[UsageSource.Codex], RangeMode.Day);
             await RefreshAndDrainAsync(window);
         }

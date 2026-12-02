@@ -36,7 +36,6 @@ public partial class MainWindow : Window
     private Task cycleRefreshTask = Task.CompletedTask;
     private int lastVisibleCostColumnCount = -1;
     private int fixedCostCardCount;
-    private double MinimumCostCardWidth => RealPriceCalculator.Supports(CurrentModule().Source) ? 180 : CostCardWidth;
 
     public MainWindow() : this(new GitHubReleaseUpdateChecker())
     {
@@ -971,7 +970,6 @@ public partial class MainWindow : Window
                 zcodeModule.CurrentQuotaFailure = result.read.Failure;
                 zcodeModule.CurrentResetCredits = result.resetCredits;
                 ApplyZCodeQuotaSummary(zcodeModule);
-                RefreshZCodeRealPriceCard(zcodeModule);
                 if (zcodeModule.Mode == RangeMode.Cycle)
                 {
                     _ = RefreshCycleOptionsAsync(keepSelection: true);
@@ -1284,12 +1282,10 @@ public partial class MainWindow : Window
                 new PricePreset { Provider = provider, Model = source == UsageSource.Kimi ? "实际模型 · 参考价估算" : "实际模型 · 标准 API 等价" }, summary,
                 actual: true, priceGroup: PricePresetGroups.ForSource(source)));
         }
-        if (RealPriceCalculator.Supports(source))
-            CostCardsPanel.Children.Add(CreateRealPriceCard(source, summary));
         fixedCostCardCount = CostCardsPanel.Children.Count;
         foreach (var preset in presets.Take(GetVisibleCostColumnCount(presets.Count)))
         {
-            CostCardsPanel.Children.Add(CreateCostCard(preset, summary, comparison: CurrentModule().Source == UsageSource.Codex));
+            CostCardsPanel.Children.Add(CreateCostCard(preset, summary, comparison: source == UsageSource.Codex));
         }
         if (CostCardsPanel.Children.Count > 0 && CostCardsPanel.Children[^1] is FrameworkElement lastCard)
             lastCard.Margin = new Thickness(0);
@@ -1300,7 +1296,7 @@ public partial class MainWindow : Window
     {
         var count = CostCardsPanel.Children.Count;
         if (count == 0) return;
-        var width = Math.Max(MinimumCostCardWidth,
+        var width = Math.Max(CostCardWidth,
             (CostCardsViewport.ActualWidth - CostCardRightMargin * (count - 1)) / count);
         foreach (FrameworkElement card in CostCardsPanel.Children)
             card.Width = width;
@@ -1361,13 +1357,6 @@ public partial class MainWindow : Window
         {
             builder.AppendLine($"Gemini 会话：{geminiStats.MainSessions:N0} 主会话 / {geminiStats.SubagentSessions:N0} 子代理（工具调用 {geminiStats.ToolCalls:N0} 次；AGY {geminiStats.AntigravityEvents:N0} 条 / CLI {geminiStats.CliEvents:N0} 条）");
         }
-        if (RealPriceCalculator.Supports(module.Source))
-        {
-            var referenceCost = EstimateRealPrice(module.Source, summary);
-            builder.AppendLine($"真实价格参考估算：{referenceCost.Format()}");
-            builder.AppendLine(referenceCost.Describe());
-        }
-
         var presets = PriceSettingsStore.DisplayPresetsForSource(module.Source, count: 0);
         if (presets.Count > 0)
         {
@@ -1927,7 +1916,6 @@ public partial class MainWindow : Window
         zcodeModule.SelectedPlan = new ZCodePlanSelection(plan.UserPlanId, plan.PlanId);
         ZCodePlanSelectionStore.Save(zcodeModule.SelectedPlan);
         ApplyZCodeQuotaSummary(zcodeModule);
-        RefreshZCodeRealPriceCard(zcodeModule);
         if (zcodeModule.Mode == RangeMode.Cycle)
         {
             await RefreshCycleOptionsAsync(keepSelection: false);
@@ -2792,7 +2780,7 @@ public partial class MainWindow : Window
             return Math.Min(Math.Max(0, 3 - fixedCostCardCount), presetCount);
         }
 
-        var visible = (int)Math.Floor((availableWidth + CostCardRightMargin) / (MinimumCostCardWidth + CostCardRightMargin));
+        var visible = (int)Math.Floor((availableWidth + CostCardRightMargin) / (CostCardWidth + CostCardRightMargin));
         return Math.Clamp(visible - fixedCostCardCount, 0, presetCount);
     }
 

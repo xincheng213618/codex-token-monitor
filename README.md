@@ -79,11 +79,10 @@ $stagingDir = Join-Path $env:TEMP ('CodexTokenMonitor-publish-' + [Guid]::NewGui
 dotnet publish .\src\CodexTokenMonitor.Wpf\CodexTokenMonitor.Wpf.csproj -c Release -r win-x64 --self-contained true -o $stagingDir
 ```
 
-先验证临时发布目录中的 exe，再按下述更新流程放到正式位置。正式文件和第三方数据许可声明：
+先验证临时发布目录中的 exe，再按下述更新流程放到正式位置。正式目录包含程序和第三方许可。
 
 ```text
 outputs/CodexTokenMonitor/CodexTokenMonitor.exe
-outputs/CodexTokenMonitor/Notices/real-api-pricing/
 outputs/CodexTokenMonitor/Notices/agent-speed/
 ```
 
@@ -91,7 +90,7 @@ outputs/CodexTokenMonitor/Notices/agent-speed/
 
 用户要求更新并重启时，先在临时目录生成、核对最新版 exe，再按完整路径关闭本次更新范围内的旧实例，替换正式目录并校验哈希，最后从 `outputs\CodexTokenMonitor\CodexTokenMonitor.exe` 启动一份程序并确认窗口响应。递归清理前必须解析并核对目标绝对路径，使用 PowerShell 的 `Remove-Item -LiteralPath`。具体约定见 [AGENTS.md](AGENTS.md)。
 
-Release 发布目录的根目录只保留这个 exe，不需要旁边的 Core PDB 或 .NET runtime 文件；`Notices` 目录保留内置参考价格数据的许可与来源声明。发布前应清理旧目录，避免旧版文件残留。
+Release 发布目录的根目录只保留这个 exe。`Notices` 目录保留 Agent Speed 的许可与来源声明。发布前应清理旧目录，避免旧版文件残留。
 
 轻量版（`Lite` 配置，框架依赖）只打包应用和依赖，要求本机已安装 .NET 10 Desktop Runtime 和 ASP.NET Core 10 Runtime（局域网共享服务使用），exe 体积会小很多：
 
