@@ -41,31 +41,37 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="4" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <DockPanel Margin="0,0,0,8">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="SyncDesktopButton" Style="{StaticResource PrimaryButton}" Content="同步桌面额度"
-                            Margin="0,0,8,0" Click="SyncDesktop_Click"
-                            ToolTip="读取 Antigravity 当前展开的 View Usage 或 Models 面板" />
+                    <Button x:Name="ManageAccountsButton" Style="{StaticResource ToolButton}" Content="账号管理"
+                            Margin="0,0,8,0" Click="ManageAccounts_Click" />
+                    <Button x:Name="GetQuotaButton" Style="{StaticResource PrimaryButton}" Content="获取额度"
+                            Margin="0,0,8,0" Click="GetQuota_Click"
+                            ToolTip="读取当前登录账号在 Antigravity 中的 5h 和 7d 额度" />
                     <Button x:Name="CopyStatuslineConfigButton" Style="{StaticResource ToolButton}"
                             Content="复制 agy statusLine 配置" Click="CopyStatuslineConfig_Click"
                             ToolTip="复制 ~/.gemini/antigravity-cli/settings.json 的自动同步配置片段" />
                 </StackPanel>
                 <StackPanel>
-                    <TextBlock Text="额度估算 · Gemini" Style="{StaticResource PageTitle}" />
+                    <TextBlock Text="额度详情 · Gemini" Style="{StaticResource PageTitle}" />
+                    <TextBlock x:Name="CurrentAccountText" Text="正在读取 Antigravity 账号…"
+                               Style="{StaticResource EstimateDetail}" Margin="0,4,0,0" />
                     <TextBlock Style="{StaticResource PageSubtitle}" Margin="0,4,0,0" TextWrapping="Wrap"
-                               Text="查看当前余量、费用折算与历史 7d 周期（支持中途提前重置保留、周期分档分析与费用曲线）。所有时间均为北京时间。" />
+                               Text="查看当前余量、费用折算与历史 7d 周期。所有时间均为北京时间。" />
                 </StackPanel>
             </DockPanel>
             <ProgressBar x:Name="LoadingProgress" Grid.Row="1" Height="2" Visibility="Collapsed" IsIndeterminate="True"
                          Foreground="{StaticResource AccentBrush}" Background="{StaticResource BorderBrush}" BorderThickness="0" />
+            <TextBlock x:Name="QuotaStatusText" Grid.Row="2" Style="{StaticResource SectionDescription}"
+                       Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
         </Grid>
 
         <Grid Grid.Row="1" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="1.32*" />
             </Grid.ColumnDefinitions>
             <Border Style="{StaticResource EstimateCard}" Margin="0,0,8,0">
                 <Grid>
@@ -84,12 +90,12 @@
                         <TextBlock x:Name="FiveHourSourceTag" Grid.Column="1" Style="{StaticResource EstimateDetail}" TextAlignment="Right" Margin="10,0,0,0" />
                     </Grid>
                     <TextBlock x:Name="FiveHourTotalValue" Grid.Row="1" Text="未获取" Style="{StaticResource EstimateValue}" />
-                    <TextBlock x:Name="FiveHourQuotaDetail" Grid.Row="2" Text="等待读取桌面额度、CLI 同步或手动登记" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="FiveHourQuotaDetail" Grid.Row="2" Text="等待读取 Antigravity 额度" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
                     <TextBlock x:Name="FiveHourSampleDetail" Grid.Row="3" Style="{StaticResource EstimateDetail}" TextWrapping="NoWrap" Margin="0,6,0,0" />
                 </Grid>
             </Border>
 
-            <Border Grid.Column="1" Style="{StaticResource EstimateCard}" Margin="4,0,4,0">
+            <Border Grid.Column="1" Style="{StaticResource EstimateCard}" Margin="4,0,0,0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -106,41 +112,9 @@
                         <TextBlock x:Name="WeekSourceTag" Grid.Column="1" Style="{StaticResource EstimateDetail}" TextAlignment="Right" Margin="10,0,0,0" />
                     </Grid>
                     <TextBlock x:Name="WeekTotalValue" Grid.Row="1" Text="未获取" Style="{StaticResource EstimateValue}" />
-                    <TextBlock x:Name="WeekQuotaDetail" Grid.Row="2" Text="等待读取桌面额度、CLI 同步或手动登记" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="WeekQuotaDetail" Grid.Row="2" Text="等待读取 Antigravity 额度" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
                     <TextBlock x:Name="WeekSampleDetail" Grid.Row="3" Style="{StaticResource EstimateDetail}" TextWrapping="NoWrap" Margin="0,6,0,0" />
                 </Grid>
-            </Border>
-
-            <Border Grid.Column="2" Style="{StaticResource EstimateCard}" Margin="8,0,0,0" Padding="14,10">
-                <StackPanel>
-                    <TextBlock Text="登记当前额度读数" Style="{StaticResource SectionTitle}" />
-                    <TextBlock Style="{StaticResource SectionDescription}" Margin="0,2,0,7" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                               ToolTip="展开 Antigravity 模型菜单的 View Usage 后点右上角「同步桌面额度」可自动填入；也可在此直接登记剩余比例与重置时间。"
-                               Text="展开 Antigravity 的 View Usage 可一键同步，或直接填写比例与倒计时（如 4d12h、14:30）：" />
-                    <WrapPanel Margin="0,0,0,6" VerticalAlignment="Center">
-                        <TextBlock Text="5h" FontWeight="SemiBold" Width="26" VerticalAlignment="Center" />
-                        <ComboBox x:Name="FiveHourModeBox" Width="76" Margin="0,0,6,0" SelectedIndex="0">
-                            <ComboBoxItem Content="剩余 %" />
-                            <ComboBoxItem Content="已用 %" />
-                        </ComboBox>
-                        <TextBox x:Name="FiveHourPercentBox" Width="54" MaxLength="6" Margin="0,0,8,0" VerticalContentAlignment="Center" ToolTip="0 - 100 百分比数值" />
-                        <TextBlock Text="重置" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource MutedBrush}" />
-                        <TextBox x:Name="FiveHourResetBox" Width="132" MaxLength="24" Margin="0,0,8,0" VerticalContentAlignment="Center" ToolTip="如 14:30、3h40m 或 2026-11-26 22:00" />
-                        <Button Content="保存 5h" MinWidth="70" Click="SaveFiveHourReading_Click" />
-                    </WrapPanel>
-                    <WrapPanel VerticalAlignment="Center">
-                        <TextBlock Text="7d" FontWeight="SemiBold" Width="26" VerticalAlignment="Center" />
-                        <ComboBox x:Name="WeekModeBox" Width="76" Margin="0,0,6,0" SelectedIndex="0">
-                            <ComboBoxItem Content="剩余 %" />
-                            <ComboBoxItem Content="已用 %" />
-                        </ComboBox>
-                        <TextBox x:Name="WeekPercentBox" Width="54" MaxLength="6" Margin="0,0,8,0" VerticalContentAlignment="Center" ToolTip="0 - 100 百分比数值" />
-                        <TextBlock Text="重置" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource MutedBrush}" />
-                        <TextBox x:Name="WeekResetBox" Width="132" MaxLength="24" Margin="0,0,8,0" VerticalContentAlignment="Center" ToolTip="如 6d22h 或 2026-12-03 18:00" />
-                        <Button Content="保存 7d" MinWidth="70" Click="SaveWeekReading_Click" />
-                    </WrapPanel>
-                    <TextBlock x:Name="ReadingSaveStatus" Style="{StaticResource EstimateDetail}" Margin="0,6,0,0" />
-                </StackPanel>
             </Border>
         </Grid>
 
@@ -151,7 +125,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <WrapPanel>
-                    <TextBlock Text="手动估算 7d" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,18,0" />
+                    <TextBlock Text="7d 区间费用估算" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,18,0" />
                     <TextBlock Text="剩余从" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
                     <xctk:DecimalUpDown x:Name="ManualFromBox" Width="66" Height="32" Minimum="0" Maximum="100" Increment="1" Value="100" FormatString="F0" TextAlignment="Right" Margin="0,0,4,0" ShowButtonSpinner="False" />
                     <TextBlock Text="%  →" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -188,12 +162,12 @@
 
                 <DataGrid x:Name="CycleHistoryGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
                           CanUserDeleteRows="False" CanUserResizeRows="False" HeadersVisibility="Column" FrozenColumnCount="1"
-                          SelectionMode="Single" SelectionChanged="CycleHistoryGrid_SelectionChanged"
+                          SelectionMode="Single"
                           PreviewMouseRightButtonDown="CycleHistoryGrid_PreviewMouseRightButtonDown"
                           MouseDoubleClick="CycleHistoryGrid_MouseDoubleClick">
                     <DataGrid.ContextMenu>
                         <ContextMenu>
-                            <MenuItem Header="分析此周期的模型与额度代价" Click="AnalyzeCycle_Click" />
+                            <MenuItem x:Name="AnalyzeCycleMenuItem" Header="分析此周期的模型与额度代价" Click="AnalyzeCycle_Click" />
                             <MenuItem Header="在主界面按此周期查看明细" Click="OpenCycle_Click" />
                         </ContextMenu>
                     </DataGrid.ContextMenu>

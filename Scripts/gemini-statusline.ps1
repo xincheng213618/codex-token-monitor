@@ -32,11 +32,15 @@ if ($quota) {
         $dir = Join-Path $env:LOCALAPPDATA 'GeminiTokenMonitor'
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
         $key = $quota | ConvertTo-Json -Compress -Depth 5
+        $accountPath = Join-Path $dir 'statusline-account.json'
+        if (Test-Path -LiteralPath $accountPath) {
+            $key += "`n" + [IO.File]::ReadAllText($accountPath)
+        }
         $keyPath = Join-Path $dir 'rate-limits.last'
         $previous = if (Test-Path -LiteralPath $keyPath) { [IO.File]::ReadAllText($keyPath) } else { '' }
         if ($previous -ne $key) {
             $record = [ordered]@{
-                recorded_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                recorded_at = [DateTimeOffset]::UtcNow.ToString('O')
                 model       = $data.model.id
                 quota       = $quota
             }

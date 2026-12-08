@@ -279,6 +279,150 @@ public sealed class GeminiModuleTests : IDisposable
     }
 
     [Fact]
+    public async Task QuotaStorage_PinsObservationsToTheCapturedAccountAcrossBackgroundReads()
+    {
+        using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "account-quota-cache"));
+        var now = new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.FromHours(8));
+        var reset = now.AddDays(4);
+        var legacyPath = GeminiRateLimitLog.FilePath;
+
+        void Save(double percent) => GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(
+            now, null, new GeminiRateLimitWindow(percent, reset, now, ClaudeQuotaReadingSource.Desktop)));
+
+        Save(10);
+        Task<IReadOnlyList<GeminiQuotaCycleUsage>> firstHistory;
+        using var allowRead = new SemaphoreSlim(0);
+        using (GeminiQuotaStorage.UseAccount("first-account"))
+        {
+            Assert.NotEqual(legacyPath, GeminiRateLimitLog.FilePath);
+            Assert.Null(GeminiRateLimitLog.ReadLatest(now));
+            Save(40);
+            firstHistory = Task.Run(async () =>
+            {
+                await allowRead.WaitAsync();
+                return GeminiQuotaCycleHistory.Read(now);
+            });
+        }
+
+        using (GeminiQuotaStorage.UseAccount("second-account"))
+        {
+            allowRead.Release();
+            Assert.Null(GeminiRateLimitLog.ReadLatest(now));
+            Save(70);
+            Assert.Equal(70, GeminiRateLimitLog.ReadLatest(now)?.SevenDay?.UsedPercent);
+            Assert.Equal(70, Assert.Single(GeminiQuotaCycleHistory.Read(now)).MaxUsedPercent);
+            var firstCycle = Assert.Single(await firstHistory);
+            Assert.Equal(40, firstCycle.MaxUsedPercent);
+            Assert.Null(firstCycle.Tokens);
+            Assert.Null(firstCycle.FullReferenceUsd);
+        }
+
+        Assert.Equal(legacyPath, GeminiRateLimitLog.FilePath);
+        Assert.Equal(10, GeminiRateLimitLog.ReadLatest(now)?.SevenDay?.UsedPercent);
+        Assert.Equal(10, Assert.Single(GeminiRateLimitLog.ReadWeeklyHistory()).UsedPercent);
+    }
+
+    [Fact]
+    public void SharedStatusline_UpdatesTheActiveDisplayWithoutMixingAccountHistory()
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "shared-statusline-cache"));
+        var now = BeijingClock.Now.AddMinutes(-1);
+        var reset = now.AddDays(3);
+        Directory.CreateDirectory(GeminiQuotaStorage.SharedRoot);
+        var sharedLog = GeminiRateLimitLog.FilePath;
+
+        void AppendReading(DateTimeOffset recorded, double remaining) => File.AppendAllText(sharedLog,
+            JsonSerializer.Serialize(new
+            {
+                recorded_at = recorded.ToString("O"),
+                quota = new Dictionary<string, object>
+                {
+                    ["gemini-weekly"] = new { remaining_fraction = remaining, reset_time = reset.ToString("O") },
+                },
+            }) + "\n");
+
+        GeminiQuotaStorage.ObserveStatuslineAccount("first-account");
+        AppendReading(now, 0.80);
+        using (GeminiQuotaStorage.UseAccount("first-account"))
+        {
+            var firstWeek = Assert.IsType<GeminiRateLimitWindow>(GeminiRateLimitLog.ReadLatestForDisplay(now)?.SevenDay);
+            Assert.Equal(20, firstWeek.UsedPercent, precision: 6);
+            Assert.Null(GeminiRateLimitLog.ReadLatest(now));
+            Assert.Empty(GeminiRateLimitLog.ReadAllSnapshots());
+        }
+
+        GeminiQuotaStorage.ObserveStatuslineAccount("second-account");
+        using (GeminiQuotaStorage.UseAccount("second-account"))
+        {
+            var switchedAt = Assert.IsType<DateTimeOffset>(GeminiQuotaStorage.GetSharedStatuslineStart());
+            Assert.Null(GeminiRateLimitLog.ReadLatestForDisplay(switchedAt));
+            var afterSwitch = switchedAt.AddSeconds(1);
+            AppendReading(afterSwitch, 0.40);
+
+            using (GeminiQuotaStorage.UseAccount(null))
+            {
+                GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(afterSwitch.AddSeconds(1), null,
+                    new GeminiRateLimitWindow(92, reset, afterSwitch.AddSeconds(1), ClaudeQuotaReadingSource.Desktop)));
+            }
+
+            var current = Assert.IsType<GeminiRateLimitSnapshot>(GeminiRateLimitLog.ReadLatestForDisplay(afterSwitch.AddSeconds(1)));
+            var secondWeek = Assert.IsType<GeminiRateLimitWindow>(current.SevenDay);
+            Assert.Equal(60, secondWeek.UsedPercent, precision: 6);
+            Assert.Equal(ClaudeQuotaReadingSource.Official, secondWeek.Source);
+            Assert.Empty(GeminiQuotaCycleHistory.Read(afterSwitch));
+            Assert.Null(GeminiRateLimitLog.ReadLatestForDisplay(reset));
+        }
+    }
+
+    [Fact]
+    public void LatestQuota_UsesAcquiredReadingsAndKeepsManualHistory()
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "acquired-quota-cache"));
+        var now = new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.FromHours(8));
+        var reset = now.AddDays(3);
+        GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(now.AddMinutes(-2), null,
+            new GeminiRateLimitWindow(34, reset, now.AddMinutes(-2), ClaudeQuotaReadingSource.Desktop)));
+        GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(now.AddMinutes(-1),
+            new GeminiRateLimitWindow(18, now.AddHours(2), now.AddMinutes(-1), ClaudeQuotaReadingSource.Manual),
+            new GeminiRateLimitWindow(44, reset, now.AddMinutes(-1), ClaudeQuotaReadingSource.Manual)));
+
+        var current = Assert.IsType<GeminiRateLimitSnapshot>(GeminiRateLimitLog.ReadLatest(now));
+        Assert.Null(current.FiveHour);
+        Assert.Equal(34, current.SevenDay?.UsedPercent);
+        Assert.Contains(GeminiRateLimitLog.ReadWeeklyHistory(), item =>
+            item.Source == ClaudeQuotaReadingSource.Manual && item.UsedPercent == 44);
+    }
+
+    [Fact]
+    public void DesktopPercentages_ShowCurrentAccountReadingWithoutInventingAReset()
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "percentage-only-quota-cache"));
+        var now = new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.FromHours(8));
+        var localLogs = Path.Combine(root, "percentage-only-logs");
+        using (GeminiQuotaStorage.UseAccount("first-account"))
+        {
+            GeminiRateLimitLog.SaveDesktopPercentages(new GeminiDesktopQuotaPercentages(now, 76, 27));
+            var current = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now, now, homeOverride: localLogs);
+            Assert.Equal(76, current.CurrentDesktopRemaining(ClaudeQuotaWindowKind.FiveHour));
+            Assert.Equal(27, current.CurrentDesktopRemaining(ClaudeQuotaWindowKind.Week));
+            Assert.Null(current.FiveHourWindow);
+            Assert.Null(current.WeekWindow);
+            Assert.Empty(GeminiQuotaCycleHistory.Read(now));
+
+            GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(now.AddMinutes(1), null,
+                new GeminiRateLimitWindow(74, now.AddDays(3), now.AddMinutes(1), ClaudeQuotaReadingSource.Desktop)));
+            var withReset = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now.AddMinutes(1), now.AddMinutes(1), homeOverride: localLogs);
+            Assert.Null(withReset.CurrentDesktopRemaining(ClaudeQuotaWindowKind.Week));
+            Assert.Equal(74, withReset.WeekWindow?.ReportedUsedPercent);
+        }
+
+        using (GeminiQuotaStorage.UseAccount("second-account"))
+        {
+            Assert.Null(GeminiRateLimitLog.ReadDesktopPercentages());
+        }
+    }
+
+    [Fact]
     public void DesktopQuota_ParsesTheGeminiPanelAndKeepsTheWeeklyResetWhenSettingsHideIt()
     {
         var now = new DateTimeOffset(2026, 11, 24, 10, 8, 28, TimeSpan.FromHours(8));

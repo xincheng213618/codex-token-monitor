@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -110,6 +111,15 @@ internal static partial class MainWindowProbe
             tabs.SelectedValue = UsageSource.Gemini;
             Require(tabs.SelectedIndex == 1 && (UsageSource)Invoke(window, "CurrentSource")! == UsageSource.Gemini,
                 "selecting Gemini by source resolves to the second tab");
+            var geminiAccount = Get<Button>(window, "GeminiAccountButton");
+            var geminiQuota = Get<Button>(window, "GeminiQuotaButton");
+            Require(Equals(geminiAccount.Content, "切换账号") && geminiAccount.Parent == geminiQuota.Parent &&
+                    ReferenceEquals(geminiAccount.Style, window.FindResource("PrimaryButton")),
+                "Gemini account switching is the primary action beside its quota details");
+            Invoke(window, "RefreshGeminiQuotaAccount", modules[UsageSource.Gemini]);
+            var geminiCurrentAccount = Get<TextBlock>(window, "GeminiCurrentAccountText");
+            Require(geminiCurrentAccount.Parent == geminiAccount.Parent && geminiCurrentAccount.Text == "未检测到登录账号",
+                "Gemini shows a safe signed-out state beside account switching in the isolated workspace");
             var claudeTab = tabs.Items.Cast<TabItem>().Single(item => Equals(item.Tag, UsageSource.ClaudeCode));
             var claudeIndex = tabs.Items.IndexOf(claudeTab);
             tabs.Items.Remove(claudeTab);
@@ -190,6 +200,7 @@ internal static partial class MainWindowProbe
             await CheckRealSourceSwitchBindingsAsync(window, codex, claude);
 
             await CheckSettingsAsync(window, codex);
+            CheckQuotaSettingsTiles(window);
             await CheckReserveUsageDisplayAsync(window, codex, modules[UsageSource.ClaudeCode]);
             await CheckCacheFailureAndRecoveryAsync(window, codex, "CodexTokenMonitor", isolatedRoot, preserveDisplay: true);
             await CheckIndependentWindowRecoveryAsync(window, isolatedRoot);
@@ -412,6 +423,45 @@ internal static partial class MainWindowProbe
     private sealed record ModuleSelection(RangeMode Mode, DateTime Picker, DateTimeOffset? CustomStart, CodexQuotaCycle? Cycle);
     private static ModuleSelection SelectionOf(UsageSourceModule module) =>
         new(module.Mode, module.PickerValue, module.CustomStartLocal, (module as CodexUsageModule)?.SelectedCycle);
+
+    private static void CheckQuotaSettingsTiles(MainWindow window)
+    {
+        Require(window.FindName("PlanSettingsButton") is null && window.FindName("ResetSettingsButton") is null,
+            "settings entries are removed from the toolbar");
+        Require(Get<Border>(window, "QuotaPanel").Visibility == Visibility.Visible, "Codex settings tiles are available in the quota panel");
+
+        CheckTile("PlanSettingsTile", typeof(SubscriptionPlanWindow));
+        CheckTile("ResetSettingsTile", typeof(ResetOpportunityWindow));
+        Results.Add(new { check = "quota-settings-tiles", singleClickOpens = false, doubleClickOpensBoth = true });
+
+        void CheckTile(string name, Type expectedDialog)
+        {
+            var tile = Get<Button>(window, name);
+            Require(SendMouseDown(1) is null, name + " leaves the summary open on a single click");
+            Require(SendMouseDown(2) == expectedDialog, name + " opens its settings dialog on a double-click");
+
+            Type? SendMouseDown(int clickCount)
+            {
+                Type? openedDialog = null;
+                var closeDialog = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+                    openedDialog = dialog?.GetType();
+                    dialog?.Close();
+                }, DispatcherPriority.Background);
+
+                var mouseDown = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent
+                };
+                typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.SetValue(mouseDown, clickCount);
+                try { tile.RaiseEvent(mouseDown); }
+                finally { closeDialog.Abort(); }
+                Require(mouseDown.Handled, name + " handles the preview mouse press");
+                return openedDialog;
+            }
+        }
+    }
 
     private static async Task CheckSettingsAsync(MainWindow window, CodexUsageModule codex)
     {
@@ -803,6 +853,8 @@ internal static partial class MainWindowProbe
                 DisplayStage(window) == "Ready", "accepted snapshot belongs to latest source and is ready");
         Require(Get<Button>(window, "CopySummaryButton").IsEnabled && Get<TextBlock>(window, "StatusText").ToolTip is null,
             "source switch finishes copyable and without old warning detail");
+        Require(Get<Border>(window, "QuotaPanel").Visibility == Visibility.Collapsed,
+            "Codex settings tiles are hidden after switching sources");
         Results.Add(new { check = "real-source-switch-binding", finalSource = "ClaudeCode", mode = "Week", tokens = 1760, coherentBindings = true });
     }
 

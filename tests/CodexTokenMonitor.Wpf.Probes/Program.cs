@@ -5,6 +5,8 @@ namespace CodexTokenMonitor.Wpf.Probes;
 
 internal static class Program
 {
+    private const string SupportedSuites = "main|settings|analysis|zcode|speed|gemini-accounts";
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -13,7 +15,7 @@ internal static class Program
         if (!TryReadArguments(args, out var suite, out var output, out var error))
         {
             Console.Error.WriteLine(error);
-            Console.Error.WriteLine("Usage: CodexTokenMonitor.Wpf.Probes --suite main|settings|analysis|zcode|speed --output <new-or-empty-directory>");
+            Console.Error.WriteLine($"Usage: CodexTokenMonitor.Wpf.Probes --suite {SupportedSuites} --output <new-or-empty-directory>");
             return 2;
         }
 
@@ -45,6 +47,7 @@ internal static class Program
                 case "analysis": AnalysisProbe.Run(output); break;
                 case "zcode": ZCodeQuotaProbe.Run(output); break;
                 case "speed": SpeedProbe.Run(output); break;
+                case "gemini-accounts": GeminiAccountsProbe.Run(output); break;
             }
             return Environment.ExitCode;
         }
@@ -75,9 +78,9 @@ internal static class Program
                 default: return false;
             }
         }
-        if (suite is not ("main" or "settings" or "analysis" or "zcode" or "speed"))
+        if (suite is not ("main" or "settings" or "analysis" or "zcode" or "speed" or "gemini-accounts"))
         {
-            error = "Unknown suite. Supported suites: main, settings, analysis, zcode, speed.";
+            error = "Unknown suite. Supported suites: " + SupportedSuites.Replace("|", ", ") + ".";
             return false;
         }
         return output.Length > 0;

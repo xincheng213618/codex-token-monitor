@@ -279,7 +279,7 @@ internal static class GeminiManualWeekEstimator
         var cycleEnd = activeCycle?.End ?? currentWeek?.ResetLocal;
         if (cycleStart is not { } startLocal || cycleEnd is not { } endLocal)
         {
-            return "当前还没有已登记的 7d 额度周期，请先同步桌面额度或手动保存一次 7d 读数。";
+            return "请先获取包含重置时间的 7d 额度，再估算当前周期。";
         }
 
         var fromRemaining = Math.Max(firstRemainingInput, secondRemainingInput);
@@ -317,7 +317,7 @@ internal static class GeminiManualWeekEstimator
 
         if (anchors.Count < 2)
         {
-            return "当前 7d 周期还没有额度读数，请先同步桌面额度或登记一次百分比。";
+            return "当前 7d 周期尚缺额度读数。请获取带重置时间的额度。";
         }
 
         var startAnchor = anchors.FirstOrDefault(item => item.UsedPercent + 0.001 >= startUsedThreshold);

@@ -20,8 +20,14 @@ internal static class GeminiDesktopQuotaParser
         @"\b5[-\s]?hours?\b|\b5h\b|5\s*小时", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static GeminiRateLimitSnapshot? Parse(
-        IEnumerable<string> names, DateTimeOffset now, GeminiRateLimitSnapshot? previous)
+        IEnumerable<string> names, DateTimeOffset now, GeminiRateLimitSnapshot? previous) =>
+        Parse(names, now, previous, out _);
+
+    public static GeminiRateLimitSnapshot? Parse(
+        IEnumerable<string> names, DateTimeOffset now, GeminiRateLimitSnapshot? previous,
+        out GeminiDesktopQuotaPercentages? percentages)
     {
+        percentages = null;
         var labels = names.Select(name => name.Trim()).Where(name => name.Length > 0).ToArray();
         var group = Array.FindIndex(labels, name => GroupNames.Contains(name, StringComparer.OrdinalIgnoreCase));
         if (group < 0) return null;
@@ -30,6 +36,8 @@ internal static class GeminiDesktopQuotaParser
         if (end < 0) end = labels.Length;
         GeminiRateLimitWindow? five = null;
         GeminiRateLimitWindow? week = null;
+        double? fiveRemaining = null;
+        double? weekRemaining = null;
         for (var i = group + 1; i < end; i++)
         {
             if (GetKind(labels[i]) is not { } kind) continue;
@@ -38,17 +46,29 @@ internal static class GeminiDesktopQuotaParser
             var section = labels.AsSpan(i + 1, next - i - 1);
             var fromUsageMenu = HasLiveCountdown(labels[i]);
             if (kind == ClaudeQuotaWindowKind.FiveHour)
-                five ??= ReadWindow(section, kind, now, previous?.FiveHour, fromUsageMenu);
+            {
+                var window = ReadWindow(section, kind, now, previous?.FiveHour, fromUsageMenu, out var remaining);
+                five ??= window;
+                fiveRemaining ??= remaining;
+            }
             else
-                week ??= ReadWindow(section, kind, now, previous?.SevenDay, fromUsageMenu);
+            {
+                var window = ReadWindow(section, kind, now, previous?.SevenDay, fromUsageMenu, out var remaining);
+                week ??= window;
+                weekRemaining ??= remaining;
+            }
             i = next - 1;
         }
 
+        if (fiveRemaining is not null || weekRemaining is not null)
+            percentages = new GeminiDesktopQuotaPercentages(now, fiveRemaining, weekRemaining);
         return five is null && week is null ? null : new GeminiRateLimitSnapshot(now, five, week);
     }
 
     private static bool IsOtherGroup(string name) =>
-        name is "Argon" or "AI Credits" ||
+        name.Equals("Argon", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("AI Credits", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("Claude models", StringComparison.OrdinalIgnoreCase) ||
         name.Contains("Claude", StringComparison.OrdinalIgnoreCase) &&
         name.Contains("GPT", StringComparison.OrdinalIgnoreCase);
 
@@ -66,9 +86,9 @@ internal static class GeminiDesktopQuotaParser
 
     private static GeminiRateLimitWindow? ReadWindow(
         ReadOnlySpan<string> section, ClaudeQuotaWindowKind kind, DateTimeOffset now,
-        GeminiRateLimitWindow? previous, bool fromUsageMenu)
+        GeminiRateLimitWindow? previous, bool fromUsageMenu, out double? remaining)
     {
-        double? remaining = null;
+        remaining = null;
         (TimeSpan Duration, int PrecisionSeconds)? countdown = null;
         for (var i = 0; i < section.Length; i++)
         {

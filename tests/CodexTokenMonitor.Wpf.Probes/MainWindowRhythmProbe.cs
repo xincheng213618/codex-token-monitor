@@ -56,6 +56,9 @@ internal static partial class MainWindowProbe
         try
         {
             detail.Left = detail.Top = -20000;
+            var tabs = Get<TabControl>(detail, "RhythmTabs");
+            Require(tabs.SelectedIndex == 0 && ReferenceEquals(tabs.SelectedItem, Get<TabItem>(detail, "DailyTrendTab")),
+                "opening rhythm selects daily details as the first tab");
             var months = Get<DataGrid>(detail, "MonthGrid");
             var update = Get<Button>(detail, "RefreshButton");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -76,8 +79,9 @@ internal static partial class MainWindowProbe
                     Get<DataGrid>(detail, "WeekGrid").Items.Count == 1 &&
                     manualCutoff >= refreshStarted && manualCutoff <= refreshClickReturned,
                 "manual rhythm refresh updates the selected period count and detail tables");
+            tabs.SelectedIndex = 1;
             RenderRhythm(detail, "rhythm-months.png");
-            Get<TabControl>(detail, "RhythmTabs").SelectedIndex = 1;
+            tabs.SelectedIndex = 2;
             await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             Require(Get<FrameworkElement>(detail, "SilencePlot").IsVisible, "longest silence chart displays");
             RenderRhythm(detail, "rhythm-silence.png");

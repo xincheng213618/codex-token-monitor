@@ -5,17 +5,24 @@ namespace CodexTokenMonitor;
 
 public partial class MainWindow
 {
+    private const string GeminiQuotaFetchHint = "在额度详情点「获取额度」";
+    private string? geminiQuotaAccountId;
+
     private async Task RefreshGeminiActivityCoreAsync()
     {
-        if (isQuotaRefreshing || CurrentModule() is not GeminiUsageModule geminiModule)
+        if (CurrentModule() is not GeminiUsageModule geminiModule)
         {
             return;
         }
+
+        var accountId = RefreshGeminiQuotaAccount(geminiModule);
+        if (isQuotaRefreshing) return;
 
         var range = GetSelectedRange();
         var shouldRefreshRhythm = geminiMessageHistory is null ||
             DateTimeOffset.UtcNow - geminiMessageHistory.UpdatedAt >= TimeSpan.FromSeconds(15);
         isQuotaRefreshing = true;
+        using var quotaScope = GeminiQuotaStorage.UseAccount(accountId);
         try
         {
             GeminiActivitySnapshot snapshot;
@@ -58,6 +65,7 @@ public partial class MainWindow
 
             if (!isClosed && CurrentModule() is GeminiUsageModule current && ReferenceEquals(current, geminiModule))
             {
+                if (accountId != RefreshGeminiQuotaAccount(geminiModule)) return;
                 geminiModule.CurrentActivity = snapshot;
                 geminiModule.QuotaReadings = readings;
                 ApplyGeminiActivitySummary(geminiModule);
@@ -77,7 +85,39 @@ public partial class MainWindow
         finally
         {
             isQuotaRefreshing = false;
+            if (!isClosed && !runtime.IsStopping && ReferenceEquals(CurrentModule(), geminiModule) && accountId != geminiQuotaAccountId)
+            {
+                _ = RefreshQuotaSummaryAsync();
+            }
         }
+    }
+
+    private string? RefreshGeminiQuotaAccount(GeminiUsageModule module)
+    {
+        var accounts = GeminiAccountService.Instance;
+        GeminiCurrentAccountText.Text = accounts.ReadCurrentEmail() ?? "未检测到登录账号";
+        var accountId = accounts.ReadQuotaAccountId();
+        if (accountId == geminiQuotaAccountId) return accountId;
+
+        geminiQuotaAccountId = accountId;
+        module.CurrentActivity = null;
+        module.QuotaReadings = [];
+        module.QuotaCycles = [];
+        module.SelectedCycle = null;
+        if (module.Mode == RangeMode.Cycle)
+        {
+            module.Mode = RangeMode.Day;
+            MoveToCurrentPeriod(module);
+            UpdateRangeControls();
+            _ = RefreshUsageAsync(isAutomaticRefresh: true);
+        }
+        else
+        {
+            SyncRangeModeItems(module);
+        }
+
+        ApplyGeminiActivitySummary(module);
+        return accountId;
     }
 
     private void ApplyGeminiActivitySummary(GeminiUsageModule module)
@@ -105,7 +145,7 @@ public partial class MainWindow
         }
     }
 
-    private static void ApplyGeminiWindow(
+    private void ApplyGeminiWindow(
         TextBlock valueBlock,
         TextBlock detailBlock,
         GeminiActivitySnapshot? activity,
@@ -113,6 +153,14 @@ public partial class MainWindow
         ClaudeQuotaReference? reference,
         bool isWeek)
     {
+        var kind = isWeek ? ClaudeQuotaWindowKind.Week : ClaudeQuotaWindowKind.FiveHour;
+        if (activity?.CurrentDesktopRemaining(kind) is { } remainingWithoutReset)
+        {
+            valueBlock.Text = $"剩余 {remainingWithoutReset:0.#}%";
+            detailBlock.Text = "Antigravity 桌面读数 · 重置时间未提供";
+            return;
+        }
+
         if (window?.ReportedUsedPercent is { } percent)
         {
             var remaining = Math.Max(0, 100 - percent);
@@ -130,6 +178,15 @@ public partial class MainWindow
             return;
         }
 
+        if (geminiQuotaAccountId is not null)
+        {
+            valueBlock.Text = "未获取";
+            detailBlock.Text = geminiQuotaAccountId == GeminiAccountService.UnavailableQuotaAccountId
+                ? "请打开 Antigravity 并登录"
+                : GeminiQuotaFetchHint;
+            return;
+        }
+
         if (activity is null)
         {
             valueBlock.Text = "--";
@@ -141,21 +198,28 @@ public partial class MainWindow
         if (!isWeek && window is not null && window.GeminiUsage.Events > 0)
         {
             var blockCost = GeminiQuotaEstimator.UsdCost(window.GeminiUsage);
-            detailBlock.Text = $"5h 块已耗 ${blockCost:N2} · {window.ResetLocal:HH:mm} 重置（点额度详情登记%）";
+            detailBlock.Text = $"5h 块已耗 ${blockCost:N2} · {window.ResetLocal:HH:mm} 重置 · {GeminiQuotaFetchHint}";
         }
         else if (isWeek && activity.Week.Events > 0)
         {
             var weekCost = GeminiQuotaEstimator.UsdCost(activity.Week);
-            detailBlock.Text = $"近 7d 已耗 ${weekCost:N2} · 点「额度详情」登记周额度%";
+            detailBlock.Text = $"近 7d 已耗 ${weekCost:N2} · {GeminiQuotaFetchHint}";
         }
         else
         {
-            detailBlock.Text = "点「额度详情」登记或配 statusLine";
+            detailBlock.Text = GeminiQuotaFetchHint;
         }
     }
 
-    private static void ApplyGeminiReference(TextBlock value, TextBlock detail, ClaudeQuotaReference? reference)
+    private void ApplyGeminiReference(TextBlock value, TextBlock detail, ClaudeQuotaReference? reference)
     {
+        if (geminiQuotaAccountId is not null)
+        {
+            value.Text = "—";
+            detail.Text = "本机 Token 尚未区分账号";
+            return;
+        }
+
         if (reference is null)
         {
             value.Text = "待估算";
@@ -261,9 +325,17 @@ public partial class MainWindow
         };
     }
 
+    private async void GeminiAccountButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new GeminiAccountsWindow { Owner = this };
+        dialog.ShowDialog();
+        await RunUiActionAsync(RefreshQuotaSummaryAsync);
+    }
+
     private async void GeminiQuotaButton_Click(object sender, RoutedEventArgs e)
     {
         if (CurrentModule() is not GeminiUsageModule module) return;
+        RefreshGeminiQuotaAccount(module);
         var dialog = new GeminiQuotaWindow(
             () => module.CurrentActivity,
             () => module.QuotaReadings,

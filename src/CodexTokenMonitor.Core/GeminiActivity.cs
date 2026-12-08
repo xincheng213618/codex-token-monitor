@@ -17,6 +17,11 @@ internal sealed record GeminiRateLimitSnapshot(
     GeminiRateLimitWindow? FiveHour,
     GeminiRateLimitWindow? SevenDay);
 
+internal sealed record GeminiDesktopQuotaPercentages(
+    DateTimeOffset ObservedLocal,
+    double? FiveHourRemaining,
+    double? SevenDayRemaining);
+
 internal sealed record GeminiWeeklyQuotaObservation(
     DateTimeOffset ResetAt,
     DateTimeOffset ObservedAt,
@@ -32,18 +37,56 @@ internal sealed record GeminiWeeklyQuotaObservation(
 }
 
 /// <summary>
-/// Persists Gemini 5h / 7d quota observations recorded by Scripts/gemini-statusline.ps1
-/// (Antigravity CLI statusLine hook) or entered in the Gemini quota detail window.
+/// Persists Gemini 5h / 7d quota observations collected from Antigravity desktop or its CLI statusLine.
 /// </summary>
 internal static class GeminiRateLimitLog
 {
     private static readonly object CurrentGate = new();
 
     public static string CurrentFilePath =>
-        Path.Combine(MonitorCachePaths.LocalAppData, GeminiUsageReader.CacheFolder, "official-quota.json");
+        Path.Combine(GeminiQuotaStorage.Root, "official-quota.json");
 
     public static string FilePath =>
-        Path.Combine(MonitorCachePaths.LocalAppData, GeminiUsageReader.CacheFolder, "rate-limits.jsonl");
+        Path.Combine(GeminiQuotaStorage.Root, "rate-limits.jsonl");
+
+    private static string DesktopPercentagesPath => Path.Combine(GeminiQuotaStorage.Root, "desktop-percentages.json");
+
+    public static void SaveDesktopPercentages(GeminiDesktopQuotaPercentages reading)
+    {
+        lock (CurrentGate)
+        {
+            var path = DesktopPercentagesPath;
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                if (ReadDesktopPercentages() is { } existing && existing.ObservedLocal > reading.ObservedLocal) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(temporary, JsonSerializer.Serialize(reading));
+                File.Move(temporary, path, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            finally
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    public static GeminiDesktopQuotaPercentages? ReadDesktopPercentages()
+    {
+        try
+        {
+            var reading = JsonSerializer.Deserialize<GeminiDesktopQuotaPercentages>(File.ReadAllText(DesktopPercentagesPath));
+            if (reading is null || reading.ObservedLocal == default) return null;
+            var five = Valid(reading.FiveHourRemaining);
+            var seven = Valid(reading.SevenDayRemaining);
+            return five is null && seven is null ? null : reading with { FiveHourRemaining = five, SevenDayRemaining = seven };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+
+        static double? Valid(double? remaining) => remaining is >= 0 and <= 100 ? remaining : null;
+    }
 
     public static void SaveCurrent(GeminiRateLimitSnapshot snapshot)
     {
@@ -215,6 +258,31 @@ internal static class GeminiRateLimitLog
     public static GeminiRateLimitSnapshot? ReadLatest(DateTimeOffset nowLocal) =>
         Latest(ReadAllSnapshots(), nowLocal);
 
+    public static GeminiRateLimitSnapshot? ReadLatestForDisplay(DateTimeOffset nowLocal)
+    {
+        var snapshots = ReadAllSnapshots();
+        return GeminiQuotaStorage.GetSharedStatuslineStart() is { } since
+            ? Latest(snapshots.Concat(ReadSharedStatusline(since)), nowLocal)
+            : Latest(snapshots, nowLocal);
+    }
+
+    private static IReadOnlyList<GeminiRateLimitSnapshot> ReadSharedStatusline(DateTimeOffset since)
+    {
+        var path = Path.Combine(GeminiQuotaStorage.SharedRoot, "rate-limits.jsonl");
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return Parse(Lines(), statuslineSince: since);
+
+            IEnumerable<string> Lines()
+            {
+                while (reader.ReadLine() is { } line) yield return line;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     public static IReadOnlyList<GeminiRateLimitSnapshot> ReadAllSnapshots()
     {
         var lines = new List<string>();
@@ -242,7 +310,7 @@ internal static class GeminiRateLimitLog
         GeminiRateLimitWindow? LatestWindow(Func<GeminiRateLimitSnapshot, GeminiRateLimitWindow?> select) => list
             .Select(item => select(item) is { } window ? window with { ObservedLocal = window.ObservedLocal ?? item.RecordedLocal } : null)
             .OfType<GeminiRateLimitWindow>()
-            .Where(window => window.ResetLocal > nowLocal)
+            .Where(window => window.ResetLocal > nowLocal && window.Source != ClaudeQuotaReadingSource.Manual)
             .OrderByDescending(window => window.ObservedLocal)
             .ThenBy(window => window.ResetPrecisionSeconds ?? 0)
             .FirstOrDefault();
@@ -255,7 +323,7 @@ internal static class GeminiRateLimitLog
             fiveHour, sevenDay);
     }
 
-    public static IReadOnlyList<GeminiRateLimitSnapshot> Parse(IEnumerable<string> lines)
+    public static IReadOnlyList<GeminiRateLimitSnapshot> Parse(IEnumerable<string> lines, DateTimeOffset? statuslineSince = null)
     {
         var result = new List<GeminiRateLimitSnapshot>();
         foreach (var line in lines)
@@ -269,18 +337,20 @@ internal static class GeminiRateLimitLog
                 var root = document.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) continue;
 
-                var recordedLocal = BeijingClock.Now;
-                if (root.TryGetProperty("recorded_at", out var recorded))
+                DateTimeOffset? recorded = null;
+                if (root.TryGetProperty("recorded_at", out var recordedValue))
                 {
-                    if (recorded.ValueKind == JsonValueKind.Number && recorded.TryGetInt64(out var recordedSeconds))
-                        recordedLocal = ToLocal(recordedSeconds);
-                    else if (recorded.ValueKind == JsonValueKind.String &&
-                             DateTimeOffset.TryParse(recorded.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedRec))
-                        recordedLocal = parsedRec.ToOffset(CodexUsageReader.BeijingOffset);
+                    if (recordedValue.ValueKind == JsonValueKind.Number && recordedValue.TryGetInt64(out var recordedSeconds))
+                        recorded = ToLocal(recordedSeconds);
+                    else if (recordedValue.ValueKind == JsonValueKind.String &&
+                             DateTimeOffset.TryParse(recordedValue.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedRec))
+                        recorded = parsedRec.ToOffset(CodexUsageReader.BeijingOffset);
                 }
 
-                var five = ReadWindow(root, "five_hour", recordedLocal);
-                var week = ReadWindow(root, "seven_day", recordedLocal);
+                if (statuslineSince is { } since && (recorded is null || recorded < since)) continue;
+                var recordedLocal = recorded ?? BeijingClock.Now;
+                var five = statuslineSince is null ? ReadWindow(root, "five_hour", recordedLocal) : null;
+                var week = statuslineSince is null ? ReadWindow(root, "seven_day", recordedLocal) : null;
 
                 // Also accept raw Antigravity CLI statusLine payload ("quota": { "gemini_5h": { "remaining_fraction": 0.78, "reset_time": "..." } }).
                 if (five is null && week is null &&
@@ -292,7 +362,7 @@ internal static class GeminiRateLimitLog
                 if (five is not null || week is not null)
                     result.Add(new GeminiRateLimitSnapshot(recordedLocal, five, week));
             }
-            catch (JsonException) { }
+            catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException) { }
         }
 
         return result;
@@ -503,6 +573,9 @@ internal static class GeminiQuotaEstimator
 
     public static bool RecordSnapshot(GeminiActivitySnapshot snapshot, IReadOnlyList<ClaudeQuotaReading> readings)
     {
+        // Local Token transcripts carry no account identity and cannot calibrate these quota observations.
+        if (GeminiQuotaStorage.CurrentAccountId is not null) return false;
+
         var changed = false;
         foreach (var window in new[] { snapshot.FiveHourWindow, snapshot.WeekWindow })
         {
@@ -599,7 +672,7 @@ internal static class GeminiQuotaReadingStore
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
     private static string FilePath =>
-        Path.Combine(MonitorCachePaths.LocalAppData, GeminiUsageReader.CacheFolder, "quota-readings.json");
+        Path.Combine(GeminiQuotaStorage.Root, "quota-readings.json");
 
     public static IReadOnlyList<ClaudeQuotaReading> Load()
     {
@@ -793,6 +866,9 @@ internal static class GeminiQuotaCycleHistory
         var readings = GeminiQuotaReadingStore.Load();
         if (observations.Count == 0 && !readings.Any(IsWeekReading))
             return [];
+
+        if (GeminiQuotaStorage.CurrentAccountId is not null)
+            return Build(now, observations, readings, [], complete: true, cancellationToken);
 
         var (rows, complete) = GeminiUsageReader.ReadTransientDetailRowsWithStatus(
             DateTimeOffset.UnixEpoch, now, cancellationToken, homeOverride);
@@ -1073,6 +1149,18 @@ internal sealed record GeminiActivitySnapshot(
     GeminiQuotaWindowUsage? WeekWindow = null)
 {
     public ClaudeCodeBlock? CurrentBlock => RecentBlocks.LastOrDefault(block => block.IsActiveAt(NowLocal));
+    public GeminiDesktopQuotaPercentages? DesktopPercentages { get; init; }
+
+    public double? CurrentDesktopRemaining(ClaudeQuotaWindowKind kind)
+    {
+        if (DesktopPercentages is not { } reading) return null;
+        var fiveHour = kind == ClaudeQuotaWindowKind.FiveHour;
+        var remaining = fiveHour ? reading.FiveHourRemaining : reading.SevenDayRemaining;
+        var timed = fiveHour ? FiveHourWindow : WeekWindow;
+        if (remaining is null || timed?.ReportedUsedPercent is not { } used) return remaining;
+        if (reading.ObservedLocal < timed.ObservedLocal || Math.Abs(remaining.Value - (100 - used)) < 0.01) return null;
+        return remaining;
+    }
 }
 
 /// <summary>
@@ -1129,16 +1217,21 @@ internal static class GeminiActivityReader
         cancellationToken.ThrowIfCancellationRequested();
         nowLocal = nowLocal.ToOffset(CodexUsageReader.BeijingOffset);
         var todayStart = new DateTimeOffset(nowLocal.Year, nowLocal.Month, nowLocal.Day, 0, 0, 0, CodexUsageReader.BeijingOffset);
-        var latestQuota = GeminiRateLimitLog.ReadLatest(nowLocal);
+        var hasAccount = GeminiQuotaStorage.CurrentAccountId is not null;
+        var latestQuota = GeminiRateLimitLog.ReadLatestForDisplay(nowLocal);
 
-        var anchor = latestQuota?.FiveHour is { } qFive
-            ? qFive.ResetLocal - ClaudeCodeBlockCalculator.BlockLength
-            : LoadAnchor(nowLocal);
+        DateTimeOffset? anchor = null;
+        if (!hasAccount)
+        {
+            anchor = latestQuota?.FiveHour is { } qFive
+                ? qFive.ResetLocal - ClaudeCodeBlockCalculator.BlockLength
+                : LoadAnchor(nowLocal);
+        }
         var lookbackStart = anchor is { } a && a < nowLocal - Lookback ? a : nowLocal - Lookback;
 
         var (rows, rowsComplete) = GeminiUsageReader.ReadTransientDetailRowsWithStatus(
             lookbackStart, nowLocal.AddMinutes(1), cancellationToken, homeOverride);
-        var blocks = ClaudeCodeBlockCalculator.Build(rows, anchor);
+        IReadOnlyList<ClaudeCodeBlock> blocks = hasAccount ? [] : ClaudeCodeBlockCalculator.Build(rows, anchor);
         if (blocks.Count > 0)
             SaveAnchor(blocks[^1].StartLocal);
 
@@ -1169,6 +1262,12 @@ internal static class GeminiActivityReader
             var start = kind == ClaudeQuotaWindowKind.Week
                 ? GeminiQuotaCycleHistory.ResolveActiveWeekStart(reset, usedPercent, observed, nowLocal)
                 : reset - GeminiQuotaEstimator.Length(kind);
+            if (hasAccount)
+            {
+                return new GeminiQuotaWindowUsage(kind, source, start, reset, new TokenUsageBucket { StartLocal = start },
+                    usedPercent, IsComplete: true, observed, UsageAtObservation: null, resetPrecisionSeconds, readingSource);
+            }
+
             var (usage, _, complete) = UsageInWindow(
                 start, nowLocal, lookbackStart, todayStart, rows, rowsComplete, cancellationToken, homeOverride);
             TokenUsageBucket? atObservation = null;
@@ -1189,25 +1288,19 @@ internal static class GeminiActivityReader
         {
             if (loggedWindow is not null)
             {
-                var src = loggedWindow.Source == ClaudeQuotaReadingSource.Manual
-                    ? ClaudeWindowSource.Manual
-                    : ClaudeWindowSource.Official;
-                return BuildWindow(kind, src, loggedWindow.ResetLocal, loggedWindow.UsedPercent,
+                return BuildWindow(kind, ClaudeWindowSource.Official, loggedWindow.ResetLocal, loggedWindow.UsedPercent,
                     loggedWindow.ObservedLocal ?? latestQuota!.RecordedLocal,
                     loggedWindow.ResetPrecisionSeconds, loggedWindow.Source);
             }
 
             var savedReading = readings?
-                .Where(item => item.Kind == kind && item.ResetLocal > nowLocal)
+                .Where(item => item.Kind == kind && item.ResetLocal > nowLocal && item.Source != ClaudeQuotaReadingSource.Manual)
                 .OrderByDescending(item => item.RecordedLocal)
                 .FirstOrDefault();
             if (savedReading is not null)
             {
-                var src = savedReading.Source == ClaudeQuotaReadingSource.Manual
-                    ? ClaudeWindowSource.Manual
-                    : ClaudeWindowSource.Official;
-                return BuildWindow(kind, src, savedReading.ResetLocal, savedReading.UsedPercent, savedReading.RecordedLocal,
-                    readingSource: savedReading.Source);
+                return BuildWindow(kind, ClaudeWindowSource.Official, savedReading.ResetLocal, savedReading.UsedPercent,
+                    savedReading.RecordedLocal, readingSource: savedReading.Source);
             }
 
             return kind == ClaudeQuotaWindowKind.FiveHour && snapshot.CurrentBlock is { } block
@@ -1218,7 +1311,8 @@ internal static class GeminiActivityReader
         return snapshot with
         {
             FiveHourWindow = Resolve(ClaudeQuotaWindowKind.FiveHour, latestQuota?.FiveHour),
-            WeekWindow = Resolve(ClaudeQuotaWindowKind.Week, latestQuota?.SevenDay)
+            WeekWindow = Resolve(ClaudeQuotaWindowKind.Week, latestQuota?.SevenDay),
+            DesktopPercentages = GeminiRateLimitLog.ReadDesktopPercentages(),
         };
     }
 

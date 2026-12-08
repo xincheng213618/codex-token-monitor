@@ -18,6 +18,20 @@
             <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
             <Setter Property="BorderThickness" Value="0,0,1,0" />
         </Style>
+        <Style x:Key="QuotaSettingsTile" TargetType="Button">
+            <Setter Property="Margin" Value="0,0,16,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="QuotaSettingsTile_PreviewMouseLeftButtonDown" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent">
+                            <ContentPresenter />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -96,8 +110,6 @@
                     </Button.ContextMenu>
                 </Button>
                 <Button x:Name="SpeedAnalysisButton" Style="{StaticResource HeaderToolButton}" Content="速度分析" Click="SpeedAnalysisButton_Click" ToolTip="查看实时速度、模型和会话明细；历史与导出在分析窗口内" />
-                <Button x:Name="ResetSettingsButton" Style="{StaticResource HeaderToolButton}" Content="重置设置" Click="ResetSettingsButton_Click" />
-                <Button x:Name="PlanSettingsButton" Style="{StaticResource HeaderToolButton}" Content="套餐设置" Click="PlanSettingsButton_Click" />
                 <Button Style="{StaticResource HeaderToolButton}" Content="价格设置" Click="PriceSettingsButton_Click" />
                 <Button x:Name="CheckForUpdatesButton" Style="{StaticResource HeaderToolButton}" Margin="0" Content="检查更新" Click="CheckForUpdatesButton_Click" ToolTip="检查 GitHub Releases 上的最新正式版本" />
             </StackPanel>
@@ -118,16 +130,22 @@
                     <TextBlock x:Name="QuotaWeekValue" Text="--" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
                     <TextBlock x:Name="QuotaWeekDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <StackPanel Grid.Column="2" Margin="0,0,16,0">
-                    <TextBlock Text="当前套餐" Style="{StaticResource QuotaCaption}" />
-                    <TextBlock x:Name="PlanSpendValue" Text="-" Style="{StaticResource QuotaValue}" />
-                    <TextBlock x:Name="PlanSpendDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                </StackPanel>
-                <StackPanel Grid.Column="3" Margin="0,0,16,0">
-                    <TextBlock Text="重置卡到期" Style="{StaticResource QuotaCaption}" />
-                    <TextBlock x:Name="ResetOpportunityValue" Text="-" Style="{StaticResource QuotaValue}" FontSize="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                    <TextBlock x:Name="ResetOpportunityDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                </StackPanel>
+                <Button x:Name="PlanSettingsTile" Grid.Column="2" Style="{StaticResource QuotaSettingsTile}"
+                        Click="PlanSettingsTile_Click" ToolTip="双击打开套餐设置" AutomationProperties.Name="当前套餐，打开套餐设置">
+                    <StackPanel>
+                        <TextBlock Text="当前套餐" Style="{StaticResource QuotaCaption}" />
+                        <TextBlock x:Name="PlanSpendValue" Text="-" Style="{StaticResource QuotaValue}" />
+                        <TextBlock x:Name="PlanSpendDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ResetSettingsTile" Grid.Column="3" Style="{StaticResource QuotaSettingsTile}"
+                        Click="ResetSettingsTile_Click" ToolTip="双击打开重置设置" AutomationProperties.Name="重置卡到期，打开重置设置">
+                    <StackPanel>
+                        <TextBlock Text="重置卡到期" Style="{StaticResource QuotaCaption}" />
+                        <TextBlock x:Name="ResetOpportunityValue" Text="-" Style="{StaticResource QuotaValue}" FontSize="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        <TextBlock x:Name="ResetOpportunityDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                    </StackPanel>
+                </Button>
                 <StackPanel x:Name="ReserveUsagePanel" Grid.Column="4" Margin="0,0,16,0" Visibility="Collapsed">
                     <TextBlock Text="Reserve 已用" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="ReserveUsageValue" Text="-" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
@@ -256,9 +274,9 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1*" /><ColumnDefinition Width="1*" /><ColumnDefinition Width="1.15*" /><ColumnDefinition Width="1*" />
-                    <ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,14,0" ToolTip="Antigravity / Gemini 5 小时滚动额度窗口剩余比例与重置时间；支持 agy statusLine 自动同步或在「额度详情」登记。">
+                <StackPanel Grid.Column="0" Margin="0,0,14,0" ToolTip="Antigravity / Gemini 5 小时滚动额度窗口剩余比例与重置时间。可在「额度详情」获取桌面额度。">
                     <TextBlock Text="5h 额度" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiBlockValue" Text="--" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
                     <TextBlock x:Name="GeminiBlockDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
@@ -288,8 +306,24 @@
                     <TextBlock x:Name="GeminiSessionStatsValue" Text="-" Style="{StaticResource QuotaValue}" FontSize="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     <TextBlock x:Name="GeminiSessionStatsDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <Button x:Name="GeminiQuotaButton" Grid.Column="6" Style="{StaticResource PrimaryButton}" Content="额度详情" VerticalAlignment="Center"
-                        ToolTip="查看 5h / 7d 满额参考与历史 7d 周期，登记 /usage 读数或复制 agy statusLine 配置" Click="GeminiQuotaButton_Click" />
+                <Grid Grid.Column="6" Width="192" VerticalAlignment="Center">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="GeminiCurrentAccountText" Grid.ColumnSpan="2" Text="正在读取账号…" Margin="0,0,0,6"
+                               Style="{StaticResource QuotaDetail}" Foreground="{StaticResource TextBrush}" FontWeight="SemiBold" TextAlignment="Right"
+                               AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}, StringFormat='Antigravity 当前登录账号 {0}'}"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                    <Button x:Name="GeminiQuotaButton" Grid.Row="1" Style="{StaticResource ToolButton}" Content="额度详情" Margin="0,0,8,0"
+                            ToolTip="获取 Antigravity 的 5h / 7d 额度并查看历史周期或复制 agy statusLine 配置" Click="GeminiQuotaButton_Click" />
+                    <Button x:Name="GeminiAccountButton" Grid.Row="1" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="切换账号"
+                            ToolTip="保存、添加或切换 Antigravity 账号" Click="GeminiAccountButton_Click" />
+                </Grid>
             </Grid>
         </Border>
         <Border Grid.Row="3" Style="{StaticResource PanelBorder}" Padding="12,6" Margin="0,0,0,10">

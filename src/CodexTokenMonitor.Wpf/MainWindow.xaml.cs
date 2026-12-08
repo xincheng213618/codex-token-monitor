@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace CodexTokenMonitor;
@@ -474,7 +475,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ResetSettingsButton_Click(object sender, RoutedEventArgs e)
+    private void QuotaSettingsTile_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (e.ClickCount == 2 && sender is Button tile)
+        {
+            tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+    }
+
+    private void ResetSettingsTile_Click(object sender, RoutedEventArgs e)
     {
         if (CurrentModule() is not CodexUsageModule)
         {
@@ -515,7 +525,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PlanSettingsButton_Click(object sender, RoutedEventArgs e)
+    private void PlanSettingsTile_Click(object sender, RoutedEventArgs e)
     {
         if (CurrentModule() is not CodexUsageModule)
         {
@@ -1559,8 +1569,6 @@ public partial class MainWindow : Window
         DshBalancePanel.Visibility = module is DshUsageModule ? Visibility.Visible : Visibility.Collapsed;
         ClaudeActivityPanel.Visibility = module is ClaudeCodeUsageModule ? Visibility.Visible : Visibility.Collapsed;
         GeminiActivityPanel.Visibility = module is GeminiUsageModule ? Visibility.Visible : Visibility.Collapsed;
-        ResetSettingsButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        PlanSettingsButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         ClearReserveUsageDisplay();
         if (module is ZCodeUsageModule zcodeModule)
         {
