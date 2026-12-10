@@ -1,23 +1,30 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 namespace CodexTokenMonitor;
 
 public partial class MainWindow
 {
-    private const string GeminiQuotaFetchHint = "在额度详情点「获取额度」";
+    private const string GeminiQuotaWaiting = "等待 Gemini 任务结束后更新";
     private string? geminiQuotaAccountId;
+    private string? geminiQuotaEmail;
+    private string? geminiQuotaStatus;
+    private string? geminiQuotaHookProblem;
+    private (string AccountId, string? Status)? geminiLastQuotaAttempt;
+    private Task? geminiActivityRefresh;
 
-    private async Task RefreshGeminiActivityCoreAsync()
+    private Task RefreshGeminiActivityCoreAsync()
     {
-        if (CurrentModule() is not GeminiUsageModule geminiModule)
-        {
-            return;
-        }
+        if (CurrentModule() is not GeminiUsageModule module) return Task.CompletedTask;
+        var accountId = RefreshGeminiQuotaAccount(module);
+        if (geminiActivityRefresh is { IsCompleted: false } pending) return pending;
+        if (isQuotaRefreshing) return Task.CompletedTask;
+        return geminiActivityRefresh = ReadGeminiActivityAsync(module, accountId);
+    }
 
-        var accountId = RefreshGeminiQuotaAccount(geminiModule);
-        if (isQuotaRefreshing) return;
-
+    private async Task ReadGeminiActivityAsync(GeminiUsageModule geminiModule, string? accountId)
+    {
         var range = GetSelectedRange();
         var shouldRefreshRhythm = geminiMessageHistory is null ||
             DateTimeOffset.UtcNow - geminiMessageHistory.UpdatedAt >= TimeSpan.FromSeconds(15);
@@ -25,6 +32,14 @@ public partial class MainWindow
         using var quotaScope = GeminiQuotaStorage.UseAccount(accountId);
         try
         {
+            var email = geminiQuotaEmail;
+            var isCached = geminiQuotaStatus is not null;
+            var weeklyAccounts = await Task.Run(() => ReadGeminiWeeklyAccounts(
+                GeminiAccountService.Instance.ReadSavedAccounts(), accountId, email, BeijingClock.Now, isCached),
+                runtime.LifetimeToken);
+            if (!isClosed && ReferenceEquals(CurrentModule(), geminiModule) && accountId == geminiQuotaAccountId)
+                ApplyGeminiWeeklyAccounts(weeklyAccounts);
+
             GeminiActivitySnapshot snapshot;
             IReadOnlyList<ClaudeQuotaReading> readings;
             CodexMessageHistory? updatedRhythm = null;
@@ -34,7 +49,6 @@ public partial class MainWindow
                 if (isClosed) return;
                 (snapshot, readings, updatedRhythm) = await Task.Run(() =>
                 {
-                    GeminiDesktopQuotaReader.Synchronize();
                     var loadedReadings = GeminiQuotaReadingStore.Load();
                     var currentSnapshot = GeminiActivityReader.ReadCurrent(
                         range.Start, range.End, BeijingClock.Now, loadedReadings, runtime.LifetimeToken);
@@ -87,19 +101,94 @@ public partial class MainWindow
             isQuotaRefreshing = false;
             if (!isClosed && !runtime.IsStopping && ReferenceEquals(CurrentModule(), geminiModule) && accountId != geminiQuotaAccountId)
             {
-                _ = RefreshQuotaSummaryAsync();
+                _ = Dispatcher.InvokeAsync(() => RefreshQuotaSummaryAsync());
             }
         }
     }
 
+    private async Task WatchGeminiQuotaTurnsAsync(CancellationToken cancellationToken)
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        var installed = await Task.Run(() =>
+        {
+            GeminiAccountService.Instance.ReadQuotaSession();
+            return GeminiQuotaHookInstaller.EnsureInstalled();
+        }, cancellationToken);
+
+        if (installed is GeminiQuotaHookInstallStatus.Isolated or GeminiQuotaHookInstallStatus.Unavailable) return;
+        if (installed is not (GeminiQuotaHookInstallStatus.Installed or GeminiQuotaHookInstallStatus.Unchanged))
+        {
+            geminiQuotaHookProblem = "未能启用 Antigravity 任务结束通知";
+            if (CurrentModule() is GeminiUsageModule module && !isClosed)
+            {
+                geminiQuotaStatus = geminiQuotaHookProblem;
+                ApplyGeminiActivitySummary(module);
+            }
+            return;
+        }
+
+        await Task.Run(() => GeminiQuotaTurnEvents.WatchAsync(startedAt,
+            turn => Dispatcher.InvokeAsync(() => RunUiActionAsync(() => RefreshGeminiQuotaAfterTurnAsync(turn, cancellationToken)),
+                DispatcherPriority.Background, cancellationToken).Task.Unwrap(), cancellationToken), cancellationToken);
+    }
+
+    private async Task RefreshGeminiQuotaAfterTurnAsync(GeminiQuotaTurnCompletion turn, CancellationToken cancellationToken)
+    {
+        if (isClosed || AutoRefreshBox.IsChecked != true) return;
+        var accounts = GeminiAccountService.Instance;
+        string? accountId;
+        string? status;
+        await GeminiAccountService.QuotaSessionGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (isClosed || AutoRefreshBox.IsChecked != true) return;
+            var session = accounts.ReadQuotaSession();
+            accountId = session.AccountId;
+            if (accountId is null || session.Email is null) return;
+
+            using var scope = GeminiQuotaStorage.UseAccount(accountId);
+            if (GeminiQuotaStorage.GetSharedStatuslineStart() is { } start && turn.StartedUtc < start) return;
+            var result = await GeminiCliQuotaReader.ReadAsync(cancellationToken);
+            if (accounts.ReadQuotaSession().AccountId != accountId) return;
+
+            if (result.AccountEmail is { } reported && !string.Equals(reported, session.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                status = "CLI 登录账号不一致";
+            }
+            else
+            {
+                status = result.Status switch
+                {
+                    GeminiCliQuotaReadStatus.Success => null,
+                    GeminiCliQuotaReadStatus.NotInstalled => "未找到 Antigravity CLI（agy）",
+                    _ => "CLI 额度暂不可用，等待下一次任务结束"
+                };
+                if (result.Snapshot is { } snapshot)
+                    await Task.Run(() => GeminiRateLimitLog.SaveCurrent(snapshot), cancellationToken);
+            }
+        }
+        finally { GeminiAccountService.QuotaSessionGate.Release(); }
+
+        geminiLastQuotaAttempt = (accountId, status);
+        if (geminiQuotaAccountId == accountId) geminiQuotaStatus = status;
+        if (isClosed || CurrentModule() is not GeminiUsageModule) return;
+        if (geminiActivityRefresh is { IsCompleted: false } pending) await pending;
+        if (!isClosed && CurrentModule() is GeminiUsageModule) await RefreshQuotaSummaryAsync();
+    }
+
     private string? RefreshGeminiQuotaAccount(GeminiUsageModule module)
     {
-        var accounts = GeminiAccountService.Instance;
-        GeminiCurrentAccountText.Text = accounts.ReadCurrentEmail() ?? "未检测到登录账号";
-        var accountId = accounts.ReadQuotaAccountId();
+        var (accountId, email) = GeminiAccountService.Instance.ReadQuotaSession();
+        geminiQuotaEmail = email;
+        GeminiCurrentAccountText.Text = email ?? "未检测到登录账号";
         if (accountId == geminiQuotaAccountId) return accountId;
 
         geminiQuotaAccountId = accountId;
+        ApplyGeminiWeeklyAccounts([]);
+        geminiQuotaStatus = email is null ? "请先登录 Antigravity" :
+            geminiLastQuotaAttempt is { } last && last.AccountId == accountId
+                ? last.Status
+                : geminiQuotaHookProblem ?? GeminiQuotaWaiting;
         module.CurrentActivity = null;
         module.QuotaReadings = [];
         module.QuotaCycles = [];
@@ -120,16 +209,37 @@ public partial class MainWindow
         return accountId;
     }
 
+    internal static IReadOnlyList<GeminiWeeklyAccountRow> ReadGeminiWeeklyAccounts(
+        IReadOnlyList<GeminiSavedAccount> saved, string? activeId, string? activeEmail,
+        DateTimeOffset now, bool activeIsCached)
+    {
+        var accounts = saved.ToList();
+        if (activeId is not null && activeEmail is not null && accounts.All(account => account.Id != activeId))
+            accounts.Add(new(activeId, activeEmail));
+
+        if (accounts.Count < 2) return [];
+        return accounts.OrderByDescending(account => account.Id == activeId)
+            .ThenBy(account => account.Email, StringComparer.OrdinalIgnoreCase)
+            .Select(account => GeminiWeeklyAccountRow.Create(account.Email, account.Id == activeId,
+                GeminiRateLimitLog.ReadLastCliWeek(account.Id), now, activeIsCached))
+            .ToArray();
+    }
+
+    private void ApplyGeminiWeeklyAccounts(IReadOnlyList<GeminiWeeklyAccountRow> accounts)
+    {
+        var show = accounts.Count > 0;
+        GeminiWeeklyAccounts.ItemsSource = accounts;
+        GeminiWeeklyAccountsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        GeminiCurrentAccountText.Visibility = show && geminiQuotaEmail is not null
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
     private void ApplyGeminiActivitySummary(GeminiUsageModule module)
     {
         var activity = module.CurrentActivity;
-        var fiveRef = GeminiQuotaReferenceCalculator.Estimate(ClaudeQuotaWindowKind.FiveHour, activity?.FiveHourWindow, module.QuotaReadings);
-        var weekRef = GeminiQuotaReferenceCalculator.Estimate(ClaudeQuotaWindowKind.Week, activity?.WeekWindow, module.QuotaReadings);
-
-        ApplyGeminiWindow(GeminiBlockValue, GeminiBlockDetail, activity, activity?.FiveHourWindow, fiveRef, isWeek: false);
-        ApplyGeminiWindow(GeminiWeekValue, GeminiWeekDetail, activity, activity?.WeekWindow, weekRef, isWeek: true);
-        ApplyGeminiReference(GeminiFiveHourCapacityValue, GeminiFiveHourCapacityDetail, fiveRef);
-        ApplyGeminiReference(GeminiWeekCapacityValue, GeminiWeekCapacityDetail, weekRef);
+        ApplyGeminiWindow(GeminiBlockValue, GeminiBlockDetail, activity?.FiveHourWindow);
+        ApplyGeminiWindow(GeminiWeekValue, GeminiWeekDetail, activity?.WeekWindow);
 
         if (activity is not null)
         {
@@ -148,89 +258,19 @@ public partial class MainWindow
     private void ApplyGeminiWindow(
         TextBlock valueBlock,
         TextBlock detailBlock,
-        GeminiActivitySnapshot? activity,
-        GeminiQuotaWindowUsage? window,
-        ClaudeQuotaReference? reference,
-        bool isWeek)
+        GeminiQuotaWindowUsage? window)
     {
-        var kind = isWeek ? ClaudeQuotaWindowKind.Week : ClaudeQuotaWindowKind.FiveHour;
-        if (activity?.CurrentDesktopRemaining(kind) is { } remainingWithoutReset)
-        {
-            valueBlock.Text = $"剩余 {remainingWithoutReset:0.#}%";
-            detailBlock.Text = "Antigravity 桌面读数 · 重置时间未提供";
-            return;
-        }
-
         if (window?.ReportedUsedPercent is { } percent)
         {
             var remaining = Math.Max(0, 100 - percent);
             valueBlock.Text = $"剩余 {remaining:0.#}%";
-            if (isWeek && reference is { TotalCostUsd: > 0 })
-            {
-                detailBlock.Text = $"{window.ResetLabel} 重置（{window.ReadingLabel}） · 满额 ≈{ClaudeQuotaWindow.FormatUsd(reference.TotalCostUsd)}";
-            }
-            else
-            {
-                var cost = GeminiQuotaEstimator.UsdCost(window.GeminiUsage);
-                detailBlock.Text = $"已用 {percent:0.#}%（{window.ReadingLabel}） · {window.ResetLabel} 重置" +
-                                   (cost > 0 ? $" · 已耗 ${cost:N2}" : "");
-            }
-            return;
-        }
-
-        if (geminiQuotaAccountId is not null)
-        {
-            valueBlock.Text = "未获取";
-            detailBlock.Text = geminiQuotaAccountId == GeminiAccountService.UnavailableQuotaAccountId
-                ? "请打开 Antigravity 并登录"
-                : GeminiQuotaFetchHint;
-            return;
-        }
-
-        if (activity is null)
-        {
-            valueBlock.Text = "--";
-            detailBlock.Text = "等待 Gemini 额度";
+            var sourceLabel = geminiQuotaStatus is null ? window.ReadingLabel : "CLI 缓存";
+            detailBlock.Text = $"{window.ResetLabel} 重置（{sourceLabel}） · 已用 {percent:0.#}%";
             return;
         }
 
         valueBlock.Text = "未获取";
-        if (!isWeek && window is not null && window.GeminiUsage.Events > 0)
-        {
-            var blockCost = GeminiQuotaEstimator.UsdCost(window.GeminiUsage);
-            detailBlock.Text = $"5h 块已耗 ${blockCost:N2} · {window.ResetLocal:HH:mm} 重置 · {GeminiQuotaFetchHint}";
-        }
-        else if (isWeek && activity.Week.Events > 0)
-        {
-            var weekCost = GeminiQuotaEstimator.UsdCost(activity.Week);
-            detailBlock.Text = $"近 7d 已耗 ${weekCost:N2} · {GeminiQuotaFetchHint}";
-        }
-        else
-        {
-            detailBlock.Text = GeminiQuotaFetchHint;
-        }
-    }
-
-    private void ApplyGeminiReference(TextBlock value, TextBlock detail, ClaudeQuotaReference? reference)
-    {
-        if (geminiQuotaAccountId is not null)
-        {
-            value.Text = "—";
-            detail.Text = "本机 Token 尚未区分账号";
-            return;
-        }
-
-        if (reference is null)
-        {
-            value.Text = "待估算";
-            detail.Text = "有已用比例和 Token 后自动估算";
-            return;
-        }
-
-        var tokens = $"≈ {FormatTokenAdaptive(reference.TotalTokens)}";
-        var quality = !reference.IsCurrentWindow ? "历史参考" : reference.IsTentative ? "大致估算" : "本机用量外推";
-        value.Text = reference.TotalCostUsd > 0 ? "≈ " + ClaudeQuotaWindow.FormatUsd(reference.TotalCostUsd) : tokens;
-        detail.Text = (reference.TotalCostUsd > 0 ? $"{tokens} Token · " : "Token · ") + quality;
+        detailBlock.Text = geminiQuotaStatus ?? "CLI 暂无此项额度";
     }
 
     private void ApplyGeminiModelMix(TokenUsageBucket today)
@@ -328,6 +368,7 @@ public partial class MainWindow
     private async void GeminiAccountButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new GeminiAccountsWindow { Owner = this };
+        dialog.CurrentAccountChanged += async (_, _) => await RunUiActionAsync(RefreshQuotaSummaryAsync);
         dialog.ShowDialog();
         await RunUiActionAsync(RefreshQuotaSummaryAsync);
     }
@@ -340,13 +381,16 @@ public partial class MainWindow
             () => module.CurrentActivity,
             () => module.QuotaReadings,
             () => RefreshQuotaSummaryAsync(),
-            runtime)
+            runtime,
+            quotaStatus: () => geminiQuotaStatus,
+            quotaAccount: () => (geminiQuotaAccountId, geminiQuotaEmail))
         {
             Owner = this
         };
         if (dialog.ShowDialog() != true || dialog.OpenCycle is not { } selected || isClosed) return;
         await RunUiActionAsync(async () =>
         {
+            if (RefreshGeminiQuotaAccount(module) != dialog.OpenCycleAccountId) return;
             SelectGeminiCycle(module, dialog.Cycles, selected);
             await RefreshUsageAsync();
         });
@@ -401,5 +445,31 @@ public partial class MainWindow
         if (module.Mode != RangeMode.Cycle) return;
         UpdateRangeControls();
         if (followCurrent) _ = RefreshUsageAsync(isAutomaticRefresh: true);
+    }
+}
+
+internal sealed record GeminiWeeklyAccountRow(string Email, string Amount, string Timing, string Tooltip, bool IsCurrent)
+{
+    internal static GeminiWeeklyAccountRow Create(string email, bool isCurrent, GeminiWeeklyQuotaObservation? reading,
+        DateTimeOffset now, bool activeIsCached)
+    {
+        var accountRole = isCurrent && !activeIsCached ? "当前" : "缓存";
+        if (reading is null)
+        {
+            var missing = isCurrent ? "当前 · 暂无读数" : "暂无读数";
+            return new(email, missing, "等待该账号的 CLI 读数", $"{email} · {missing}", isCurrent);
+        }
+
+        var remaining = 100 - reading.UsedPercent;
+        var reset = reading.ResetAt.ToOffset(CodexUsageReader.BeijingOffset);
+        var observed = reading.ObservedAt.ToOffset(CodexUsageReader.BeijingOffset);
+        var expired = reset <= now;
+        var amount = expired ? $"待更新 · 7d {remaining:0.#}%" : $"{accountRole} · 7d {remaining:0.#}%";
+        var resetLabel = expired ? "原预计重置" : "预计重置";
+        var timing = $"{resetLabel} {reset:MM-dd HH:mm} · 读取 {observed:MM-dd HH:mm}";
+        var status = expired ? "预计重置时间已过，百分比为上次读数"
+            : !isCurrent || activeIsCached ? "上次读取的额度" : "当前账号的 CLI 读数";
+        var tooltip = $"{email}\n{status} · 剩余 {remaining:0.##}%\n{resetLabel} {reset:yyyy-MM-dd HH:mm:ss}\n上次读取 {observed:yyyy-MM-dd HH:mm:ss}（北京时间）";
+        return new(email, amount, timing, tooltip, isCurrent);
     }
 }

@@ -273,40 +273,66 @@
         <Border x:Name="GeminiActivityPanel" Grid.Row="2" Style="{StaticResource PanelBorder}" Padding="16,9" Margin="0,0,0,10" Visibility="Collapsed">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1*" /><ColumnDefinition Width="1*" /><ColumnDefinition Width="1.15*" /><ColumnDefinition Width="1*" />
-                    <ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" />
+                    <ColumnDefinition Width=".95*" /><ColumnDefinition Width=".95*" />
+                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="192" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,14,0" ToolTip="Antigravity / Gemini 5 小时滚动额度窗口剩余比例与重置时间。可在「额度详情」获取桌面额度。">
+                <StackPanel Grid.Column="0" Margin="0,0,14,0" ToolTip="Gemini 任务正常结束后，通过 Antigravity CLI 更新 5 小时剩余额度与重置时间。">
                     <TextBlock Text="5h 额度" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiBlockValue" Text="--" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
                     <TextBlock x:Name="GeminiBlockDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <StackPanel Grid.Column="1" Margin="0,0,14,0" ToolTip="按本机 5h 窗口内的 Gemini 模型 API 等价费用与 Token ÷ 同时刻已用比例，折算 5h 100% 满额容量。">
-                    <TextBlock Text="5h 总额度 · 估算" Style="{StaticResource QuotaCaption}" />
-                    <TextBlock x:Name="GeminiFiveHourCapacityValue" Text="-" Style="{StaticResource QuotaValue}" />
-                    <TextBlock x:Name="GeminiFiveHourCapacityDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                </StackPanel>
-                <StackPanel Grid.Column="2" Margin="0,0,14,0" ToolTip="Antigravity / Gemini 7 天周额度剩余比例、重置时间与订阅折算金额。">
+                <StackPanel Grid.Column="1" Margin="0,0,14,0" ToolTip="Gemini 任务正常结束后，通过 Antigravity CLI 更新 7 天剩余额度与重置时间。">
                     <TextBlock Text="7d 额度" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiWeekValue" Text="--" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
                     <TextBlock x:Name="GeminiWeekDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <StackPanel Grid.Column="3" Margin="0,0,14,0" ToolTip="按本机 7d 窗口内的 Gemini 模型 API 等价费用与 Token ÷ 同时刻已用比例，折算 7d 周满额容量。">
-                    <TextBlock Text="7d 总额度 · 估算" Style="{StaticResource QuotaCaption}" />
-                    <TextBlock x:Name="GeminiWeekCapacityValue" Text="-" Style="{StaticResource QuotaValue}" />
-                    <TextBlock x:Name="GeminiWeekCapacityDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                </StackPanel>
-                <StackPanel Grid.Column="4" Margin="0,0,12,0" ToolTip="今日 Gemini 各模型 Token 占比与上下文缓存命中节省。">
+                <StackPanel Grid.Column="2" Margin="0,0,12,0" ToolTip="今日 Gemini 各模型 Token 占比与上下文缓存命中节省。">
                     <TextBlock Text="今日模型" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiPrimaryModelValue" Text="-" Style="{StaticResource QuotaValue}" FontSize="17" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     <TextBlock x:Name="GeminiPrimaryModelDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <StackPanel Grid.Column="5" Margin="0,0,12,0" ToolTip="所选时间范围内主会话 / 子代理会话数量与 AGY / CLI 来源分布。">
+                <StackPanel Grid.Column="3" Margin="0,0,12,0" ToolTip="所选时间范围内主会话 / 子代理会话数量与 AGY / CLI 来源分布。">
                     <TextBlock Text="主 / 子代理会话" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiSessionStatsValue" Text="-" Style="{StaticResource QuotaValue}" FontSize="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     <TextBlock x:Name="GeminiSessionStatsDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <Grid Grid.Column="6" Width="192" VerticalAlignment="Center">
+                <ScrollViewer x:Name="GeminiWeeklyAccountsPanel" Grid.Column="4" Width="270" MaxHeight="58" Margin="0,0,12,0"
+                              VerticalAlignment="Center" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Visibility="Collapsed" AutomationProperties.Name="已保存账号的 7d 额度">
+                    <ItemsControl x:Name="GeminiWeeklyAccounts" FontSize="11">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border x:Name="WeeklyAccountRow" Padding="6,0" Margin="0,0,0,1" CornerRadius="5"
+                                        Background="{StaticResource SubtleBrush}" ToolTip="{Binding Tooltip}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="{Binding Email}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"
+                                                   LineHeight="13" LineStackingStrategy="BlockLineHeight" />
+                                        <TextBlock x:Name="WeeklyAccountAmount" Grid.Column="1" Text="{Binding Amount}" FontWeight="SemiBold"
+                                                   LineHeight="13" LineStackingStrategy="BlockLineHeight" />
+                                        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Timing}" Style="{StaticResource QuotaDetail}"
+                                                   LineHeight="13" LineStackingStrategy="BlockLineHeight" />
+                                    </Grid>
+                                </Border>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                        <Setter TargetName="WeeklyAccountRow" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                        <Setter TargetName="WeeklyAccountAmount" Property="Foreground" Value="{StaticResource AccentBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+                <Grid Grid.Column="5" VerticalAlignment="Center">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -320,7 +346,7 @@
                                AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}, StringFormat='Antigravity 当前登录账号 {0}'}"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     <Button x:Name="GeminiQuotaButton" Grid.Row="1" Style="{StaticResource ToolButton}" Content="额度详情" Margin="0,0,8,0"
-                            ToolTip="获取 Antigravity 的 5h / 7d 额度并查看历史周期或复制 agy statusLine 配置" Click="GeminiQuotaButton_Click" />
+                            ToolTip="查看自动更新的 5h / 7d 额度与历史周期" Click="GeminiQuotaButton_Click" />
                     <Button x:Name="GeminiAccountButton" Grid.Row="1" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="切换账号"
                             ToolTip="保存、添加或切换 Antigravity 账号" Click="GeminiAccountButton_Click" />
                 </Grid>

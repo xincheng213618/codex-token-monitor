@@ -46,13 +46,7 @@
             <DockPanel Margin="0,0,0,8">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="ManageAccountsButton" Style="{StaticResource ToolButton}" Content="账号管理"
-                            Margin="0,0,8,0" Click="ManageAccounts_Click" />
-                    <Button x:Name="GetQuotaButton" Style="{StaticResource PrimaryButton}" Content="获取额度"
-                            Margin="0,0,8,0" Click="GetQuota_Click"
-                            ToolTip="读取当前登录账号在 Antigravity 中的 5h 和 7d 额度" />
-                    <Button x:Name="CopyStatuslineConfigButton" Style="{StaticResource ToolButton}"
-                            Content="复制 agy statusLine 配置" Click="CopyStatuslineConfig_Click"
-                            ToolTip="复制 ~/.gemini/antigravity-cli/settings.json 的自动同步配置片段" />
+                            Click="ManageAccounts_Click" />
                 </StackPanel>
                 <StackPanel>
                     <TextBlock Text="额度详情 · Gemini" Style="{StaticResource PageTitle}" />
@@ -90,7 +84,7 @@
                         <TextBlock x:Name="FiveHourSourceTag" Grid.Column="1" Style="{StaticResource EstimateDetail}" TextAlignment="Right" Margin="10,0,0,0" />
                     </Grid>
                     <TextBlock x:Name="FiveHourTotalValue" Grid.Row="1" Text="未获取" Style="{StaticResource EstimateValue}" />
-                    <TextBlock x:Name="FiveHourQuotaDetail" Grid.Row="2" Text="等待读取 Antigravity 额度" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="FiveHourQuotaDetail" Grid.Row="2" Text="等待 Antigravity CLI 自动同步" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
                     <TextBlock x:Name="FiveHourSampleDetail" Grid.Row="3" Style="{StaticResource EstimateDetail}" TextWrapping="NoWrap" Margin="0,6,0,0" />
                 </Grid>
             </Border>
@@ -112,7 +106,7 @@
                         <TextBlock x:Name="WeekSourceTag" Grid.Column="1" Style="{StaticResource EstimateDetail}" TextAlignment="Right" Margin="10,0,0,0" />
                     </Grid>
                     <TextBlock x:Name="WeekTotalValue" Grid.Row="1" Text="未获取" Style="{StaticResource EstimateValue}" />
-                    <TextBlock x:Name="WeekQuotaDetail" Grid.Row="2" Text="等待读取 Antigravity 额度" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="WeekQuotaDetail" Grid.Row="2" Text="等待 Antigravity CLI 自动同步" Style="{StaticResource EstimateDetail}" TextWrapping="Wrap" />
                     <TextBlock x:Name="WeekSampleDetail" Grid.Row="3" Style="{StaticResource EstimateDetail}" TextWrapping="NoWrap" Margin="0,6,0,0" />
                 </Grid>
             </Border>

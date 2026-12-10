@@ -110,10 +110,12 @@ public partial class MainWindow : Window
         ContentRendered += async (_, _) => await CheckForUpdatesOnStartupAsync();
         Loaded += async (_, _) => await RunUiActionAsync(async () =>
         {
+            _ = runtime.Run("Gemini 任务结束通知", WatchGeminiQuotaTurnsAsync);
             await StartDataSharingOnLaunchAsync();
             UpdateRangeControls();
             _ = RefreshSettingsSummaryAsync();
             var startupSource = CurrentSource();
+            if (startupSource == UsageSource.Gemini) _ = RefreshQuotaSummaryAsync();
             var priceWarnings = await Task.Run(
                 () => ReadPriceSettingsForUsage(startupSource, null, runtime.LifetimeToken),
                 runtime.LifetimeToken);
@@ -431,6 +433,7 @@ public partial class MainWindow : Window
                 SetStatus($"正在读取 {module.Title}...");
             }
 
+            if (module is GeminiUsageModule) _ = RefreshQuotaSummaryAsync();
             await RefreshUsageAsync();
         });
     }

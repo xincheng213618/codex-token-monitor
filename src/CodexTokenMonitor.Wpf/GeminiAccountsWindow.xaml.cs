@@ -16,17 +16,15 @@ internal partial class GeminiAccountsWindow : Window
         Closing += (_, e) => e.Cancel = isBusy;
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await ReloadAsync();
-
-    private async void SaveAccount_Click(object sender, RoutedEventArgs e) =>
-        await ReloadAsync(() => Task.Run(service.SaveCurrent), "已保存当前账号。");
+    private async void Refresh_Click(object sender, RoutedEventArgs e) =>
+        await ReloadAsync(successMessage: "已同步当前账号。", progressMessage: "正在同步当前账号…", synchronizeCurrent: true);
 
     private async void AddAccount_Click(object sender, RoutedEventArgs e)
     {
         if (MessageBox.Show(this, "将保存当前会话并重新打开 Antigravity 的登录界面。请先保存工作并结束正在运行的任务。残留的 Antigravity 后台进程会一并退出。继续？",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        await ReloadAsync(service.AddAccountAsync, "请在 Antigravity 完成 Google 登录，再回来刷新并保存。",
+        await ReloadAsync(service.AddAccountAsync, "请在 Antigravity 完成 Google 登录，再回来点「刷新」。",
             "正在打开 Antigravity 登录界面…");
     }
 
@@ -46,11 +44,12 @@ internal partial class GeminiAccountsWindow : Window
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
         await ReloadAsync(() => service.SwitchAsync(account.Id),
-            "已应用所选账号并启动 Antigravity。若 Google 要求重新授权，请完成登录后再次保存。", "正在切换并重新启动 Antigravity…");
+            "已应用所选账号并启动 Antigravity。若 Google 要求重新授权，请完成登录后点「刷新」。", "正在切换并重新启动 Antigravity…");
     }
 
     private async Task ReloadAsync(Func<Task>? operation = null,
-        string successMessage = "凭据加密保存在当前 Windows 用户下。", string progressMessage = "正在更新账号列表…")
+        string successMessage = "凭据加密保存在当前 Windows 用户下。", string progressMessage = "正在更新账号列表…",
+        bool synchronizeCurrent = false)
     {
         if (isBusy) return;
         isBusy = true;
@@ -59,7 +58,9 @@ internal partial class GeminiAccountsWindow : Window
         try
         {
             if (operation is not null) await operation();
-            var state = await Task.Run(service.ReadState);
+            Func<GeminiAccountState> readState = synchronizeCurrent ? service.SynchronizeCurrent : service.ReadState;
+            var state = await Task.Run(readState);
+            var emailChanged = !string.Equals(currentEmail, state.CurrentEmail, StringComparison.OrdinalIgnoreCase);
             currentEmail = state.CurrentEmail;
             CurrentAccountText.Text = currentEmail ?? "未检测到已登录的个人 Google 账号";
 
@@ -67,7 +68,10 @@ internal partial class GeminiAccountsWindow : Window
             AccountsList.ItemsSource = state.Accounts;
             AccountsList.SelectedItem = state.Accounts.FirstOrDefault(a => a.Id == selectedId)
                 ?? state.Accounts.FirstOrDefault(a => !IsCurrent(a)) ?? state.Accounts.FirstOrDefault();
-            StatusText.Text = successMessage;
+            StatusText.Text = synchronizeCurrent && currentEmail is null
+                ? "请在 Antigravity 桌面版的账号设置中确认登录状态，再点「刷新」。"
+                : successMessage;
+            if (emailChanged) CurrentAccountChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (InvalidOperationException ex)
         {
@@ -84,6 +88,8 @@ internal partial class GeminiAccountsWindow : Window
         }
     }
 
+    internal event EventHandler? CurrentAccountChanged;
+
     private bool IsCurrent(GeminiSavedAccount account) =>
         string.Equals(account.Email, currentEmail, StringComparison.OrdinalIgnoreCase);
 
@@ -94,7 +100,6 @@ internal partial class GeminiAccountsWindow : Window
         RefreshButton.IsEnabled = !isBusy;
         CloseButton.IsEnabled = !isBusy;
         AddAccountButton.IsEnabled = !isBusy;
-        SaveAccountButton.IsEnabled = !isBusy && currentEmail is not null;
         RemoveAccountButton.IsEnabled = !isBusy && selected is not null;
         SwitchAccountButton.IsEnabled = !isBusy && selected is not null && !IsCurrent(selected);
     }

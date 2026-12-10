@@ -394,64 +394,129 @@ public sealed class GeminiModuleTests : IDisposable
     }
 
     [Fact]
-    public void DesktopPercentages_ShowCurrentAccountReadingWithoutInventingAReset()
+    public async Task StopEvents_ReceiveEachFreshCompletedTurnOnce()
     {
-        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "percentage-only-quota-cache"));
-        var now = new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.FromHours(8));
-        var localLogs = Path.Combine(root, "percentage-only-logs");
-        using (GeminiQuotaStorage.UseAccount("first-account"))
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "gemini-stop-events"));
+        var directory = GeminiQuotaTurnEvents.DirectoryPath;
+        Directory.CreateDirectory(directory);
+        var baseline = DateTimeOffset.UtcNow;
+        var conversation = Guid.NewGuid();
+        GeminiQuotaTurnCompletion MakeTurn(int index, DateTimeOffset occurred)
         {
-            GeminiRateLimitLog.SaveDesktopPercentages(new GeminiDesktopQuotaPercentages(now, 76, 27));
-            var current = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now, now, homeOverride: localLogs);
-            Assert.Equal(76, current.CurrentDesktopRemaining(ClaudeQuotaWindowKind.FiveHour));
-            Assert.Equal(27, current.CurrentDesktopRemaining(ClaudeQuotaWindowKind.Week));
-            Assert.Null(current.FiveHourWindow);
-            Assert.Null(current.WeekWindow);
-            Assert.Empty(GeminiQuotaCycleHistory.Read(now));
-
-            GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(now.AddMinutes(1), null,
-                new GeminiRateLimitWindow(74, now.AddDays(3), now.AddMinutes(1), ClaudeQuotaReadingSource.Desktop)));
-            var withReset = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now.AddMinutes(1), now.AddMinutes(1), homeOverride: localLogs);
-            Assert.Null(withReset.CurrentDesktopRemaining(ClaudeQuotaWindowKind.Week));
-            Assert.Equal(74, withReset.WeekWindow?.ReportedUsedPercent);
+            var started = occurred.AddSeconds(-5);
+            return new($"{conversation:N}-{index}-{started.UtcTicks}", occurred, started);
         }
 
-        using (GeminiQuotaStorage.UseAccount("second-account"))
+        void WriteTurn(GeminiQuotaTurnCompletion turn)
         {
-            Assert.Null(GeminiRateLimitLog.ReadDesktopPercentages());
+            var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllText(temporary, JsonSerializer.Serialize(turn));
+            File.Move(temporary, Path.Combine(directory, turn.TurnId + ".json"));
+        }
+
+        var stale = MakeTurn(1, baseline.AddSeconds(-1));
+        WriteTurn(stale);
+        var received = System.Threading.Channels.Channel.CreateUnbounded<GeminiQuotaTurnCompletion>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var monitor = GeminiQuotaTurnEvents.WatchAsync(baseline, turn =>
+        {
+            received.Writer.TryWrite(turn);
+            return Task.CompletedTask;
+        }, deadline.Token);
+        try
+        {
+            var first = MakeTurn(2, DateTimeOffset.UtcNow);
+            WriteTurn(first);
+            Assert.Equal(first, await received.Reader.ReadAsync(deadline.Token));
+            Assert.True(File.Exists(Path.Combine(directory, first.TurnId + ".done")));
+
+            WriteTurn(first);
+            var next = MakeTurn(3, DateTimeOffset.UtcNow);
+            WriteTurn(next);
+            Assert.Equal(next, await received.Reader.ReadAsync(deadline.Token));
+            Assert.False(received.Reader.TryRead(out _));
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => monitor);
         }
     }
 
     [Fact]
-    public void DesktopQuota_ParsesTheGeminiPanelAndKeepsTheWeeklyResetWhenSettingsHideIt()
+    public void CliUsage_ParsesGeminiLimitsWithOfficialResetTimes()
     {
-        var now = new DateTimeOffset(2026, 11, 24, 10, 8, 28, TimeSpan.FromHours(8));
-        var menu = GeminiDesktopQuotaParser.Parse(
-        [
-            "Usage", "Gemini Models", "Weekly limit", "73", "% left", "Resets in 6d 22h",
-            "5h limit", "0", "% left", "Resets in 3h 35m",
-            "Claude and GPT models", "Weekly limit", "100", "% left", "5h limit", "100", "% left"
-        ], now, null);
+        var observed = new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.FromHours(8));
+        const string output = """
+            {
+              "num_turns": 0,
+              "command": {
+                "name": "usage",
+                "data": {
+                  "groups": [
+                    { "buckets": [
+                      { "id": "gemini-weekly", "remaining_fraction": 0.10, "reset_time": "2026-12-14T02:09:23Z" },
+                      { "id": "gemini-5h", "remaining_fraction": 0.83, "reset_time": "2026-12-10T05:17:42Z" }
+                    ] },
+                    { "buckets": [
+                      { "id": "claude-5h", "remaining_fraction": 1, "reset_time": "2026-12-10T10:00:00Z" }
+                    ] }
+                  ]
+                }
+              }
+            }
+            """;
 
-        Assert.NotNull(menu);
-        var five = Assert.IsType<GeminiRateLimitWindow>(menu.FiveHour);
-        var week = Assert.IsType<GeminiRateLimitWindow>(menu.SevenDay);
-        Assert.Equal(100, five.UsedPercent);
-        Assert.Equal(27, week.UsedPercent);
-        Assert.Equal(60, five.ResetPrecisionSeconds);
-        Assert.Equal(3600, week.ResetPrecisionSeconds);
+        var result = Assert.IsType<GeminiCliQuotaReadResult>(GeminiCliQuotaReader.Parse(output, observed));
+        Assert.Equal(GeminiCliQuotaReadStatus.Success, result.Status);
+        var snapshot = Assert.IsType<GeminiRateLimitSnapshot>(result.Snapshot);
+        var fiveHour = Assert.IsType<GeminiRateLimitWindow>(snapshot.FiveHour);
+        var week = Assert.IsType<GeminiRateLimitWindow>(snapshot.SevenDay);
+        Assert.Equal(17, fiveHour.UsedPercent, precision: 6);
+        Assert.Equal(90, week.UsedPercent, precision: 6);
+        Assert.Equal(observed.Date.AddHours(13).AddMinutes(17).AddSeconds(42), fiveHour.ResetLocal.DateTime);
+        Assert.Equal(TimeSpan.FromHours(8), week.ResetLocal.Offset);
+        Assert.Null(GeminiCliQuotaReader.Parse(output.Replace("gemini-", "other-"), observed));
+        Assert.Null(GeminiCliQuotaReader.Parse(output.Replace("num_turns\": 0", "num_turns\": 1"), observed));
+        var partial = GeminiCliQuotaReader.Parse(output.Replace("2026-12-10T05:17:42Z", ""), observed);
+        Assert.Null(partial?.Snapshot?.FiveHour);
+        Assert.NotNull(partial?.Snapshot?.SevenDay);
+    }
 
-        string[] settings =
-        [
-            "Gemini Models", "Weekly Limit Remaining",
-            "You have hit your 5-hour limit, so the weekly limit does not currently apply. Your 5-hour limit will refresh in 3 hours, 35 minutes.",
-            "73%", "Five Hour Limit Remaining", "You have hit your 5-hour limit, it will refresh in 3 hours, 35 minutes.", "0%",
-            "Claude and GPT models", "Weekly Limit Remaining", "100%"
-        ];
-        var fromSettings = GeminiDesktopQuotaParser.Parse(settings, now.AddMinutes(10), menu);
-        Assert.Equal(week, fromSettings?.SevenDay);
-        Assert.Equal(five, fromSettings?.FiveHour);
-        Assert.Null(GeminiDesktopQuotaParser.Parse(settings, now.AddMinutes(10), previous: null));
+    [Fact]
+    public void LiveQuota_UsesCliWindowsAndPreservesDesktopHistory()
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "cli-display-quota-cache"));
+        var now = new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.FromHours(8));
+        var localLogs = Path.Combine(root, "cli-display-logs");
+        var fiveReset = now.AddHours(2);
+        var weekReset = now.AddDays(3);
+        using (GeminiQuotaStorage.UseAccount("first-account"))
+        {
+            var desktopAt = now.AddMinutes(-1);
+            GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(desktopAt, null,
+                new GeminiRateLimitWindow(74, weekReset, desktopAt, ClaudeQuotaReadingSource.Desktop)));
+            var before = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now, now, homeOverride: localLogs);
+            Assert.Null(before.FiveHourWindow);
+            Assert.Null(before.WeekWindow);
+            Assert.Contains(GeminiQuotaCycleHistory.ReadWeekObservations(now), item =>
+                item.Source == ClaudeQuotaReadingSource.Desktop && item.UsedPercent == 74);
+
+            var cliAt = now.AddMinutes(-2);
+            GeminiRateLimitLog.SaveCurrent(new GeminiRateLimitSnapshot(cliAt,
+                new GeminiRateLimitWindow(16, fiveReset, cliAt),
+                new GeminiRateLimitWindow(89, weekReset, cliAt)));
+            var current = GeminiActivityReader.ReadCurrent(now.AddHours(-1), now, now, homeOverride: localLogs);
+            Assert.Equal(16, current.FiveHourWindow?.ReportedUsedPercent);
+            Assert.Equal(fiveReset, current.FiveHourWindow?.ResetLocal);
+            Assert.Equal(89, current.WeekWindow?.ReportedUsedPercent);
+            Assert.Equal(weekReset, current.WeekWindow?.ResetLocal);
+        }
+
+        using (GeminiQuotaStorage.UseAccount("second-account"))
+        {
+            Assert.Null(GeminiRateLimitLog.ReadLatestForDisplay(now));
+        }
     }
 
     [Fact]
@@ -634,16 +699,11 @@ public sealed class GeminiModuleTests : IDisposable
             new GeminiRateLimitWindow(27, reset1, t1, ClaudeQuotaReadingSource.Desktop, 3600));
         GeminiRateLimitLog.SaveCurrent(snap1);
 
-        // Verify Settings -> Models (without countdown) detects the upward quota reset cleanly.
-        string[] settingsAfterReset = ["Gemini Models", "Weekly Limit Remaining", "95%", "Five Hour Limit Remaining", "100%"];
-        Assert.True(GeminiDesktopQuotaParser.TryDetectUnanchoredWeekReset(settingsAfterReset, snap1, out var detectedRem));
-        Assert.Equal(95, detectedRem);
-
         // 2) Save post-early-reset observation with shifted reset (5% used, reset 12-03 16:00 -> new cycle started 11-26 16:00).
         var snap2 = new GeminiRateLimitSnapshot(
             t2,
             new GeminiRateLimitWindow(10, t2.AddHours(4), t2, ClaudeQuotaReadingSource.Desktop, 60),
-            new GeminiRateLimitWindow(5, reset2, t2, ClaudeQuotaReadingSource.Desktop, 3600));
+            new GeminiRateLimitWindow(5, reset2, t2));
         GeminiRateLimitLog.SaveCurrent(snap2);
 
         var cycles = GeminiQuotaCycleHistory.Read(t2.AddMinutes(5), homeOverride: geminiHome);

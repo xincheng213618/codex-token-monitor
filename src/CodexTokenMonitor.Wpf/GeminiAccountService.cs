@@ -30,6 +30,7 @@ internal sealed class GeminiAccountService(
 
     private const string LockName = @"Local\CodexTokenMonitor.GeminiAccounts";
     private const string AntigravityCredentialUser = "antigravity";
+    internal static SemaphoreSlim QuotaSessionGate { get; } = new(1, 1);
 
     public static GeminiAccountService Instance { get; } = new(
         new GeminiWindowsCredentialStore(),
@@ -37,13 +38,33 @@ internal sealed class GeminiAccountService(
         () => File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".gemini", "jetski-standalone-oauth-token")), GeminiQuotaStorage.ObserveStatuslineAccount);
 
-    public GeminiAccountState ReadState()
+    public GeminiAccountState ReadState() => ReadState(synchronizeCurrent: false);
+
+    public GeminiAccountState SynchronizeCurrent() => WithAccountLock(() => ReadState(synchronizeCurrent: true));
+
+    private GeminiAccountState ReadState(bool synchronizeCurrent)
     {
-        using var active = store.Read(ActiveTarget);
-        return new GeminiAccountState(TryReadEmail(active), ReadProfiles());
+        using var active = hasFallbackCredential() ? null : store.Read(ActiveTarget);
+        var email = TryReadEmail(active);
+        if (synchronizeCurrent && email is not null) SaveProfile(active!, email);
+        return new GeminiAccountState(email, ReadProfiles());
+    }
+
+    public IReadOnlyList<GeminiSavedAccount> ReadSavedAccounts()
+    {
+        if (MonitorCachePaths.IsIsolated && ReferenceEquals(this, Instance)) return [];
+        try { return ReadProfiles(); }
+        catch (InvalidOperationException) { return []; }
     }
 
     public string? ReadCurrentEmail() => ReadCurrentEmail(observeStatusline: false);
+
+    internal (string? AccountId, string? Email) ReadQuotaSession()
+    {
+        if (MonitorCachePaths.IsIsolated && ReferenceEquals(this, Instance)) return (null, null);
+        var email = ReadCurrentEmail(observeStatusline: true);
+        return (email is null ? UnavailableQuotaAccountId : AccountId(email), email);
+    }
 
     private string? ReadCurrentEmail(bool observeStatusline)
     {
@@ -82,20 +103,18 @@ internal sealed class GeminiAccountService(
         }
     }
 
-    public void SaveCurrent() => UpdateAccounts(() =>
-    {
-        RequireWindowsCredentialStorage();
-        using var active = store.Read(ActiveTarget);
-        if (TryReadEmail(active) is not { } email)
-            throw new InvalidOperationException("请先在 Antigravity 桌面版完成个人 Google 账号登录，再保存当前账号。");
-        SaveProfile(active!, email);
-    });
-
     public void Remove(string accountId) => UpdateAccounts(() => store.Delete(ProfileTarget(accountId)));
 
-    public Task SwitchAsync(string accountId) => Task.Run(() => UpdateAccounts(() => ChangeSession(accountId)));
+    public Task SwitchAsync(string accountId) => ChangeSessionAsync(accountId);
 
-    public Task AddAccountAsync() => Task.Run(() => UpdateAccounts(() => ChangeSession(null)));
+    public Task AddAccountAsync() => ChangeSessionAsync(null);
+
+    private async Task ChangeSessionAsync(string? accountId)
+    {
+        await QuotaSessionGate.WaitAsync().ConfigureAwait(false);
+        try { await Task.Run(() => UpdateAccounts(() => ChangeSession(accountId))).ConfigureAwait(false); }
+        finally { QuotaSessionGate.Release(); }
+    }
 
     private void ChangeSession(string? accountId)
     {
@@ -103,7 +122,7 @@ internal sealed class GeminiAccountService(
         using var target = accountId is null ? null : store.Read(ProfileTarget(accountId));
         var targetEmail = TryReadEmail(target);
         if (accountId is not null && (targetEmail is null || AccountId(targetEmail) != accountId))
-            throw new InvalidOperationException("已保存的账号凭据不可用，请在 Antigravity 登录该账号后重新保存。");
+            throw new InvalidOperationException("已保存的账号凭据不可用，请在 Antigravity 登录该账号后刷新列表。");
 
         using (var current = store.Read(ActiveTarget))
         {
@@ -194,11 +213,17 @@ internal sealed class GeminiAccountService(
     private static string AccountId(string email) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(email.ToUpperInvariant())));
 
-    private static void UpdateAccounts(Action operation)
+    private static void UpdateAccounts(Action operation) => WithAccountLock(() =>
+    {
+        operation();
+        return true;
+    });
+
+    private static T WithAccountLock<T>(Func<T> operation)
     {
         using var gate = new Mutex(false, LockName);
         if (!TryEnter(gate)) throw new InvalidOperationException("另一个 CodexTokenMonitor 正在操作 Gemini 账号，请稍后重试。");
-        try { operation(); }
+        try { return operation(); }
         finally { gate.ReleaseMutex(); }
     }
 

@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>CodexTokenMonitor</AssemblyName>
     <RootNamespace>CodexTokenMonitor</RootNamespace>
-    <Version>2026.12.08</Version>
+    <Version>2026.12.10</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
@@ -40,6 +40,8 @@
     <ProjectReference Include="..\CodexTokenMonitor.Core\CodexTokenMonitor.Core.csproj" />
     <EmbeddedResource Include="..\..\Scripts\gemini-statusline.ps1"
                       LogicalName="CodexTokenMonitor.GeminiStatusline.ps1" />
+    <EmbeddedResource Include="..\..\Scripts\gemini-quota-stop.ps1"
+                      LogicalName="CodexTokenMonitor.GeminiQuotaStop.ps1" />
     <None Include="..\..\docs\third-party\agent-speed\**\*"
           Link="Notices\agent-speed\%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

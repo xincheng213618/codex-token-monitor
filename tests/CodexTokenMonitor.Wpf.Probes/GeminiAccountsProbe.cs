@@ -17,11 +17,16 @@ internal static class GeminiAccountsProbe
         Check(service.ReadQuotaAccountId() is null, "Legacy quota remains selected until an account is saved.");
 
         store.Write(Active, "antigravity", MakeCredential(First, "initial"));
-        service.SaveCurrent();
-        var first = service.ReadState().Accounts.Single();
+        Check(service.ReadState() is { CurrentEmail: First, Accounts.Count: 0 }, "Opening the account manager only reads state.");
+        var first = service.SynchronizeCurrent().Accounts.Single();
+        Check(first.Email == First, "Refreshing synchronizes the signed-in account to the saved list.");
+        var updatedFirst = MakeCredential(First, "refreshed");
+        store.Write(Active, "antigravity", updatedFirst);
+        Check(service.SynchronizeCurrent().Accounts.Single().Id == first.Id &&
+              store.GetBytes(GeminiAccountService.ProfilePrefix + first.Id).AsSpan().SequenceEqual(updatedFirst),
+            "Refreshing an existing account updates its credentials without creating a duplicate.");
         store.Write(Active, "antigravity", MakeCredential(Second, "initial"));
-        service.SaveCurrent();
-        var second = service.ReadState().Accounts.Single(account => account.Email == Second);
+        var second = service.SynchronizeCurrent().Accounts.Single(account => account.Email == Second);
         Check(service.ReadQuotaAccountId() == second.Id, "Quotas use the current account scope.");
 
         var refreshed = MakeCredential(Second, "refreshed-on-exit");
@@ -46,6 +51,8 @@ internal static class GeminiAccountsProbe
         service.AddAccountAsync().GetAwaiter().GetResult();
         Check(service.ReadState() is { CurrentEmail: null, Accounts.Count: 2 } && desktop.IsRunning,
             "Adding an account opens native sign-in and keeps both saved accounts.");
+        Check(service.SynchronizeCurrent() is { CurrentEmail: null, Accounts.Count: 2 },
+            "Refreshing while signed out still displays the saved accounts.");
         service.SwitchAsync(first.Id).GetAwaiter().GetResult();
 
         store.Write(Active, "antigravity", MakeCredential(First, "mismatch", jwtEmail: Second));
@@ -57,6 +64,8 @@ internal static class GeminiAccountsProbe
 
         store.Delete(Active);
         fallbackPresent = true;
+        Check(service.SynchronizeCurrent() is { CurrentEmail: null, Accounts.Count: 2 },
+            "Refreshing with unsupported storage leaves the saved accounts intact.");
         MustFail(() => service.SwitchAsync(second.Id).GetAwaiter().GetResult());
         Check(desktop.Stops == stops, "The file-backed setup is left to native sign-in.");
 
@@ -69,7 +78,7 @@ internal static class GeminiAccountsProbe
         VerifyWindowsCredentialRoundTrip();
         ProbeReport.Write(output, "gemini-accounts", true, null, new object[]
         {
-            "Account persistence, native sign-in preparation, scoped quota identity, refresh during shutdown, launch-failure rollback, invalid identity, removal, and isolated Windows credential I/O passed.",
+            "Account sync, repeat refresh, signed-out refresh, native sign-in preparation, scoped quota identity, refresh during shutdown, launch-failure rollback, invalid identity, removal, and isolated Windows credential I/O passed.",
         });
     }
 

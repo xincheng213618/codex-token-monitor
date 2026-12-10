@@ -120,6 +120,8 @@ internal static partial class MainWindowProbe
             var geminiCurrentAccount = Get<TextBlock>(window, "GeminiCurrentAccountText");
             Require(geminiCurrentAccount.Parent == geminiAccount.Parent && geminiCurrentAccount.Text == "未检测到登录账号",
                 "Gemini shows a safe signed-out state beside account switching in the isolated workspace");
+            await CheckGeminiAutomaticQuotaAsync();
+            CheckGeminiWeeklyAccounts(window);
             var claudeTab = tabs.Items.Cast<TabItem>().Single(item => Equals(item.Tag, UsageSource.ClaudeCode));
             var claudeIndex = tabs.Items.IndexOf(claudeTab);
             tabs.Items.Remove(claudeTab);
@@ -1160,6 +1162,131 @@ internal static partial class MainWindowProbe
         await DrainBindingsAsync(window);
         CheckDisplayBindings(window);
     }
+    private static void CheckGeminiWeeklyAccounts(MainWindow window)
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(isolatedRoot, "weekly-overview"));
+        var now = new DateTimeOffset(2026, 12, 10, 10, 0, 0, CodexUsageReader.BeijingOffset);
+        void Save(string id, DateTimeOffset reset, DateTimeOffset readAt, double used)
+        {
+            using var scope = GeminiQuotaStorage.UseAccount(id);
+            GeminiRateLimitLog.SaveCurrent(new(readAt, null, new(used, reset, readAt)));
+        }
+
+        Save("active", now.AddDays(4), now, 89);
+        Save("cached", now.AddDays(1), now.AddDays(-1), 31);
+        Save("expired", now, now.AddDays(-2), 57);
+        GeminiSavedAccount[] saved =
+        [
+            new("cached", "one@example.test"),
+            new("expired", "two@example.test"),
+            new("missing", "three@example.test")
+        ];
+        var rows = MainWindow.ReadGeminiWeeklyAccounts(saved, "active", "current@example.test", now, activeIsCached: false);
+        Require(rows.Count == 4 && rows[0].IsCurrent && rows[0].Amount == "当前 · 7d 11%" &&
+                rows[0].Timing.Contains("12-14 10:00"), "current unsaved account is first with its own quota and reset");
+        Require(rows[1].Email == "one@example.test" && rows[1].Amount == "缓存 · 7d 69%" &&
+                rows[1].Timing == "预计重置 12-11 10:00 · 读取 12-09 10:00", "cached account has independent reset and read times");
+        Require(rows.Single(row => row.Email == "two@example.test").Amount == "待更新 · 7d 43%",
+            "even at the reset boundary the old value is marked pending instead of treated as reset");
+        Require(rows.Single(row => row.Email == "three@example.test").Amount == "暂无读数", "empty account receives no inferred quota");
+
+        Invoke(window, "ApplyGeminiWeeklyAccounts", rows);
+        Require(Get<ScrollViewer>(window, "GeminiWeeklyAccountsPanel").Visibility == Visibility.Visible &&
+                ReferenceEquals(Get<ItemsControl>(window, "GeminiWeeklyAccounts").ItemsSource, rows),
+            "multi-account rows render in the Gemini summary");
+        CheckGeminiSummaryLayout(window);
+        var later = now.AddMinutes(1);
+        Save("cached", later.AddDays(6), later, 31);
+        var switched = MainWindow.ReadGeminiWeeklyAccounts(saved, "cached", "one@example.test", later, activeIsCached: false);
+        Require(switched.Count == 3 && switched[0].IsCurrent && switched[0].Timing.Contains("12-16 10:01"),
+            "same percentage with a delayed reset replaces that account's earlier prediction");
+        Require(MainWindow.ReadGeminiWeeklyAccounts([saved[0]], "cached", "one@example.test", later, activeIsCached: false).Count == 0,
+            "a single account keeps its compact account header");
+        Invoke(window, "ApplyGeminiWeeklyAccounts", (object)Array.Empty<GeminiWeeklyAccountRow>());
+        Require(Get<ScrollViewer>(window, "GeminiWeeklyAccountsPanel").Visibility == Visibility.Collapsed,
+            "single-account placeholder does not reserve summary space");
+        Results.Add(new { check = "gemini-weekly-account-overview" });
+    }
+
+    private static void CheckGeminiSummaryLayout(MainWindow window)
+    {
+        var codex = Get<Border>(window, "QuotaPanel");
+        var gemini = Get<Border>(window, "GeminiActivityPanel");
+        var codexVisibility = codex.Visibility;
+        var geminiVisibility = gemini.Visibility;
+        var codexDetail = Get<TextBlock>(window, "Quota5hDetail");
+        var geminiDetail = Get<TextBlock>(window, "GeminiBlockDetail");
+        var codexText = codexDetail.Text;
+        var geminiText = geminiDetail.Text;
+        try
+        {
+            codex.Visibility = Visibility.Visible;
+            gemini.Visibility = Visibility.Visible;
+            codexDetail.Text = "当前未返回 5h 限制";
+            geminiDetail.Text = "12-10 13:17 重置（CLI 同步）";
+            foreach (var width in new[] { 1020d, 1340d })
+            {
+                var available = new Size(width, double.PositiveInfinity);
+                codex.Measure(available);
+                gemini.Measure(available);
+                Require(Math.Abs(codex.DesiredSize.Height - gemini.DesiredSize.Height) < 1,
+                    $"multi-account Gemini summary matches Codex height at {width} DIP ({gemini.DesiredSize.Height:F1} vs {codex.DesiredSize.Height:F1})");
+            }
+
+            Require(window.FindName("GeminiFiveHourCapacityValue") is null &&
+                    window.FindName("GeminiWeekCapacityValue") is null, "Gemini summary no longer contains estimated-capacity tiles");
+            Results.Add(new { check = "gemini-summary-height-and-estimate-removal" });
+        }
+        finally
+        {
+            codexDetail.Text = codexText;
+            geminiDetail.Text = geminiText;
+            codex.Visibility = codexVisibility;
+            gemini.Visibility = geminiVisibility;
+        }
+    }
+
+    private static async Task CheckGeminiAutomaticQuotaAsync()
+    {
+        var now = BeijingClock.Now;
+        var fiveReset = now.AddHours(2);
+        var weekReset = now.AddDays(3);
+        GeminiActivitySnapshot? snapshot = null;
+        var refreshes = 0;
+        GeminiQuotaWindowUsage MakeWindow(ClaudeQuotaWindowKind kind, DateTimeOffset reset, double used)
+        {
+            var start = reset - GeminiQuotaEstimator.Length(kind);
+            return new(kind, ClaudeWindowSource.Official, start, reset,
+                new TokenUsageBucket { StartLocal = start }, used, IsComplete: true, ObservedLocal: now);
+        }
+
+        var dialog = new GeminiQuotaWindow(() => snapshot, () => [], () =>
+        {
+            refreshes++;
+            snapshot = new GeminiActivitySnapshot(now, [], new(), new(), 0, new GeminiRangeActivityStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                FiveHourWindow: MakeWindow(ClaudeQuotaWindowKind.FiveHour, fiveReset, 17),
+                WeekWindow: MakeWindow(ClaudeQuotaWindowKind.Week, weekReset, 90));
+            return Task.CompletedTask;
+        });
+        try
+        {
+            dialog.Show();
+            await dialog.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Require(refreshes == 1 && dialog.FindName("GetQuotaButton") is null,
+                "opening the Gemini detail fetches quota without a manual request button");
+            Require(Get<TextBlock>(dialog, "FiveHourTotalValue").Text == "83%" &&
+                    Get<TextBlock>(dialog, "WeekTotalValue").Text == "10%" &&
+                    Get<TextBlock>(dialog, "FiveHourSampleDetail").Text.Contains(fiveReset.ToString("MM-dd HH:mm")) &&
+                    Get<TextBlock>(dialog, "WeekSampleDetail").Text.Contains(weekReset.ToString("MM-dd HH:mm")),
+                "detail shows both CLI percentages and reset times from the shared refresh");
+            Results.Add(new { check = "gemini-cli-quota-auto-refresh" });
+        }
+        finally
+        {
+            dialog.Close();
+        }
+    }
+
     private static async Task DrainBindingsAsync(MainWindow window) =>
         await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.DataBind);
 
