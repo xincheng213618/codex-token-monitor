@@ -31,6 +31,7 @@ internal partial class GeminiQuotaWindow : Window
     internal IReadOnlyList<GeminiQuotaCycleUsage> Cycles { get; private set; } = [];
     internal GeminiQuotaCycleUsage? OpenCycle { get; private set; }
     internal string? OpenCycleAccountId { get; private set; }
+    internal Func<Task>? QueryQuotaOnAccountChange { get; init; }
 
     public GeminiQuotaWindow(
         Func<GeminiActivitySnapshot?> activity,
@@ -81,7 +82,7 @@ internal partial class GeminiQuotaWindow : Window
     private async void ManageAccounts_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new GeminiAccountsWindow { Owner = this };
-        dialog.CurrentAccountChanged += async (_, _) => await RefreshSharedQuotaAsync();
+        dialog.CurrentAccountChanged += async (_, _) => await RefreshSharedQuotaAsync(query: QueryQuotaOnAccountChange);
         dialog.ShowDialog();
         ManageAccountsButton.IsEnabled = false;
         try
@@ -94,11 +95,11 @@ internal partial class GeminiQuotaWindow : Window
         }
     }
 
-    private async Task RefreshSharedQuotaAsync(bool reloadHistory = false)
+    private async Task RefreshSharedQuotaAsync(bool reloadHistory = false, Func<Task>? query = null)
     {
         try
         {
-            await refreshQuota();
+            await (query ?? refreshQuota)();
             await RefreshViewAsync(reloadHistory);
         }
         catch (OperationCanceledException) when (closed || runtime?.IsStopping == true) { }

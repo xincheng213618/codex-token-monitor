@@ -7,6 +7,7 @@ internal partial class GeminiAccountsWindow : Window
     private readonly GeminiAccountService service = GeminiAccountService.Instance;
     private string? currentEmail;
     private bool isBusy;
+    private bool hasReadAccount;
 
     public GeminiAccountsWindow()
     {
@@ -60,7 +61,8 @@ internal partial class GeminiAccountsWindow : Window
             if (operation is not null) await operation();
             Func<GeminiAccountState> readState = synchronizeCurrent ? service.SynchronizeCurrent : service.ReadState;
             var state = await Task.Run(readState);
-            var emailChanged = !string.Equals(currentEmail, state.CurrentEmail, StringComparison.OrdinalIgnoreCase);
+            var emailChanged = hasReadAccount && !string.Equals(currentEmail, state.CurrentEmail, StringComparison.OrdinalIgnoreCase);
+            hasReadAccount = true;
             currentEmail = state.CurrentEmail;
             CurrentAccountText.Text = currentEmail ?? "未检测到已登录的个人 Google 账号";
 

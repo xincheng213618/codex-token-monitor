@@ -9,7 +9,7 @@
 ## 功能
 
 - 统计 Codex / Claude Code / ZCode / WorkBuddy / DSH / Kimi / Qoder / Gemini 八种来源的 Token 使用量。
-  - Gemini 读取 Antigravity 本地会话和 Gemini CLI 的 Token 日志，包含模型响应与上下文压缩。安装 [Antigravity CLI](https://antigravity.google/docs/cli/getting-started/) 并登录后，监控器启动时为 Antigravity 登记官方 Stop 钩子。监控器运行且已开启「自动刷新」时，用户发起的一轮 Gemini 任务正常完成后，监控器通过 agy 查询一次当前账号的 5 小时和 7 天额度。主界面与「额度详情」共用这份读数。
+  - Gemini 读取 Antigravity 本地会话和 Gemini CLI 的 Token 日志，包含模型响应与上下文压缩。安装 [Antigravity CLI](https://antigravity.google/docs/cli/getting-started/) 并登录后，监控器启动时为 Antigravity 登记官方 Stop 钩子。打开 Gemini 页、成功切换账号后，监控器通过 agy 查询一次当前账号的 5 小时和 7 天额度。开启「自动刷新」时，用户发起的 Gemini 任务正常完成后也会查询一次。主界面与「额度详情」共用这份读数。
   - Gemini 主界面显示 Antigravity 当前登录账号。右上角的「切换账号」可管理已保存的个人 Google 账号。点「刷新」即可将当前登录的账号同步到列表。「添加其他账号」会保留当前会话并打开官方登录，完成后回来点一次「刷新」。选中已保存且会话有效的账号即可重新启动 Antigravity 并切换，保存的凭据由当前 Windows 用户的凭据管理器保护。CLI 额度读数随当前账号记录。保存多个账号后，Gemini 页右上角会列出各账号最近的 7d 剩余额度、预计重置和上次读取时间（北京时间）。当前账号在任务结束后更新，其他账号显示缓存，预计重置时间已过的读数标为待更新。
   - Qoder 读取本地会话分段日志中的调用结算记录，统计输入、缓存读取、缓存创建与输出。日志记录为 `auto` 或零 Token 时保留原始信息；已完成调用仍计入事件数，价格设置独立保存。
   - DSH（DeepSeek Harness）直接读取 `~/.dsh/sessions` 下 zstd 压缩的会话日志，统计每次模型调用的 input / 缓存读取 / 缓存创建 / output / reasoning；DSH 页另有账号余额面板，复用 dsh 自己的登录凭据直读 DeepSeek 平台的账号钱包（充值余额、赠金余额、累计消费），凭据只在内存中使用。

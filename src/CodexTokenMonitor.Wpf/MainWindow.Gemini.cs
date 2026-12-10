@@ -13,6 +13,9 @@ public partial class MainWindow
     private string? geminiQuotaHookProblem;
     private (string AccountId, string? Status)? geminiLastQuotaAttempt;
     private Task? geminiActivityRefresh;
+    private bool geminiQuotaPageOpened;
+    private string? geminiQuotaReadAccountId;
+    private Task? geminiQuotaRead;
 
     private Task RefreshGeminiActivityCoreAsync()
     {
@@ -128,30 +131,60 @@ public partial class MainWindow
         }
 
         await Task.Run(() => GeminiQuotaTurnEvents.WatchAsync(startedAt,
-            turn => Dispatcher.InvokeAsync(() => RunUiActionAsync(() => RefreshGeminiQuotaAfterTurnAsync(turn, cancellationToken)),
+            turn => Dispatcher.InvokeAsync(() => RunUiActionAsync(() => RequestGeminiQuotaAsync(cancellationToken, turn)),
                 DispatcherPriority.Background, cancellationToken).Task.Unwrap(), cancellationToken), cancellationToken);
     }
 
-    private async Task RefreshGeminiQuotaAfterTurnAsync(GeminiQuotaTurnCompletion turn, CancellationToken cancellationToken)
+    private void OpenGeminiQuotaPage()
     {
-        if (isClosed || AutoRefreshBox.IsChecked != true) return;
+        geminiQuotaPageOpened = true;
+        _ = runtime.Run("打开 Gemini 页时查询额度", token => RequestGeminiQuotaAsync(token));
+        _ = RefreshQuotaSummaryAsync();
+    }
+
+    private Task RequestGeminiQuotaAsync(CancellationToken cancellationToken, GeminiQuotaTurnCompletion? turn = null)
+    {
+        if (isClosed || (turn is not null && AutoRefreshBox.IsChecked != true))
+            return Task.CompletedTask;
+
+        var session = GeminiAccountService.Instance.ReadQuotaSession();
+        var module = CurrentModule() as GeminiUsageModule;
+        if (module is not null) ApplyGeminiQuotaSession(module, session);
+        if (session.AccountId is not { } accountId || session.Email is not { } email)
+            return module is null ? Task.CompletedTask : RefreshQuotaSummaryAsync();
+
+        if (geminiQuotaReadAccountId == accountId && geminiQuotaRead is { IsCompleted: false } pending)
+            return pending;
+
+        geminiQuotaReadAccountId = accountId;
+        return geminiQuotaRead = ReadGeminiQuotaOnceAsync(accountId, email, turn, cancellationToken);
+    }
+
+    private async Task ReadGeminiQuotaOnceAsync(string accountId, string email, GeminiQuotaTurnCompletion? turn,
+        CancellationToken cancellationToken)
+    {
         var accounts = GeminiAccountService.Instance;
-        string? accountId;
         string? status;
         await GeminiAccountService.QuotaSessionGate.WaitAsync(cancellationToken);
         try
         {
-            if (isClosed || AutoRefreshBox.IsChecked != true) return;
-            var session = accounts.ReadQuotaSession();
-            accountId = session.AccountId;
-            if (accountId is null || session.Email is null) return;
+            if (isClosed || (turn is not null && AutoRefreshBox.IsChecked != true) ||
+                accounts.ReadQuotaSession().AccountId != accountId) return;
 
             using var scope = GeminiQuotaStorage.UseAccount(accountId);
-            if (GeminiQuotaStorage.GetSharedStatuslineStart() is { } start && turn.StartedUtc < start) return;
+            if (turn is not null && GeminiQuotaStorage.GetSharedStatuslineStart() is { } start && turn.StartedUtc < start)
+                return;
+
+            if (geminiQuotaAccountId == accountId && CurrentModule() is GeminiUsageModule module)
+            {
+                geminiQuotaStatus = "正在通过 CLI 查询额度…";
+                ApplyGeminiActivitySummary(module);
+            }
+
             var result = await GeminiCliQuotaReader.ReadAsync(cancellationToken);
             if (accounts.ReadQuotaSession().AccountId != accountId) return;
 
-            if (result.AccountEmail is { } reported && !string.Equals(reported, session.Email, StringComparison.OrdinalIgnoreCase))
+            if (result.AccountEmail is { } reported && !string.Equals(reported, email, StringComparison.OrdinalIgnoreCase))
             {
                 status = "CLI 登录账号不一致";
             }
@@ -161,7 +194,7 @@ public partial class MainWindow
                 {
                     GeminiCliQuotaReadStatus.Success => null,
                     GeminiCliQuotaReadStatus.NotInstalled => "未找到 Antigravity CLI（agy）",
-                    _ => "CLI 额度暂不可用，等待下一次任务结束"
+                    _ => "本次 CLI 查询未取得额度"
                 };
                 if (result.Snapshot is { } snapshot)
                     await Task.Run(() => GeminiRateLimitLog.SaveCurrent(snapshot), cancellationToken);
@@ -176,9 +209,12 @@ public partial class MainWindow
         if (!isClosed && CurrentModule() is GeminiUsageModule) await RefreshQuotaSummaryAsync();
     }
 
-    private string? RefreshGeminiQuotaAccount(GeminiUsageModule module)
+    private string? RefreshGeminiQuotaAccount(GeminiUsageModule module) =>
+        ApplyGeminiQuotaSession(module, GeminiAccountService.Instance.ReadQuotaSession());
+
+    private string? ApplyGeminiQuotaSession(GeminiUsageModule module, (string? AccountId, string? Email) session)
     {
-        var (accountId, email) = GeminiAccountService.Instance.ReadQuotaSession();
+        var (accountId, email) = session;
         geminiQuotaEmail = email;
         GeminiCurrentAccountText.Text = email ?? "未检测到登录账号";
         if (accountId == geminiQuotaAccountId) return accountId;
@@ -368,7 +404,7 @@ public partial class MainWindow
     private async void GeminiAccountButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new GeminiAccountsWindow { Owner = this };
-        dialog.CurrentAccountChanged += async (_, _) => await RunUiActionAsync(RefreshQuotaSummaryAsync);
+        dialog.CurrentAccountChanged += async (_, _) => await RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken));
         dialog.ShowDialog();
         await RunUiActionAsync(RefreshQuotaSummaryAsync);
     }
@@ -385,7 +421,8 @@ public partial class MainWindow
             quotaStatus: () => geminiQuotaStatus,
             quotaAccount: () => (geminiQuotaAccountId, geminiQuotaEmail))
         {
-            Owner = this
+            Owner = this,
+            QueryQuotaOnAccountChange = () => RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken))
         };
         if (dialog.ShowDialog() != true || dialog.OpenCycle is not { } selected || isClosed) return;
         await RunUiActionAsync(async () =>

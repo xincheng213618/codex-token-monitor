@@ -115,12 +115,12 @@ public partial class MainWindow : Window
             UpdateRangeControls();
             _ = RefreshSettingsSummaryAsync();
             var startupSource = CurrentSource();
-            if (startupSource == UsageSource.Gemini) _ = RefreshQuotaSummaryAsync();
             var priceWarnings = await Task.Run(
                 () => ReadPriceSettingsForUsage(startupSource, null, runtime.LifetimeToken),
                 runtime.LifetimeToken);
             if (isClosed) return;
             var restored = priceWarnings.Count == 0 && TryRestoreLastDisplay();
+            if (!geminiQuotaPageOpened && CurrentModule() is GeminiUsageModule) OpenGeminiQuotaPage();
             if (!restored)
             {
                 await RefreshUsageAsync(cacheOnly: true);
@@ -433,7 +433,7 @@ public partial class MainWindow : Window
                 SetStatus($"正在读取 {module.Title}...");
             }
 
-            if (module is GeminiUsageModule) _ = RefreshQuotaSummaryAsync();
+            if (module is GeminiUsageModule) OpenGeminiQuotaPage();
             await RefreshUsageAsync();
         });
     }
