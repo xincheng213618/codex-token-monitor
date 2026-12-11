@@ -243,6 +243,7 @@ public sealed class PriceSettingsTests
     }
 
     [Theory]
+    [InlineData("OpenAI", "GPT-6.3 Astra", "gpt-6.3-astra", 8, .40, 10, 40)]
     [InlineData("OpenAI", "GPT-6.2 Sol", "gpt-6.2-sol", 2, .10, 2.50, 10)]
     [InlineData("OpenAI", "GPT-6.2 Astra", "gpt-6.2-astra", 8, .40, 10, 40)]
     [InlineData("OpenAI", "GPT-6.1 Sol", "gpt-6.1-sol", 2, .10, 2.50, 10)]
@@ -285,7 +286,7 @@ public sealed class PriceSettingsTests
         var normalized = PriceSettingsStore.Normalize(settings);
 
         Assert.Equal(21, normalized.DisplayOrderVersion);
-        Assert.Equal("GPT-6.2 Sol", normalized.CodexPresets[0].Model);
+        Assert.Equal("GPT-6.3 Astra", normalized.CodexPresets[0].Model);
         Assert.Equal("Fable 5.1 API", normalized.ClaudeCodePresets[0].Model);
         Assert.Equal(3m, normalized.ClaudeCodePresets.Single(item => item.Model == "Fable 5 API").CachedInput);
         Assert.Equal("用户报价", normalized.ClaudeCodePresets.Single(item => item.Model == "Fable 5 API").Source);
@@ -320,22 +321,22 @@ public sealed class PriceSettingsTests
     }
 
     [Fact]
-    public void DisplaySlots_MigrateSavedOrderAndKeepPricesOutsideTheTenSlots()
+    public void DisplaySlots_UseNewCodexDefaultsWhenOnlyTheOldCatalogExistsAndKeepCustomPrices()
     {
         var settings = new PriceSettings();
         settings.CodexPresets.RemoveAll(item => item.ModelId == "gpt-6.1-sol");
         var custom = new PricePreset { Provider = "My vendor", Model = "My model", UncachedInput = 7m, Output = 9m };
         settings.CodexPresets.Insert(0, custom);
-        var originalKeys = settings.CodexPresets.Take(10).Select(item => item.SelectionKey).ToArray();
+        var expected = PriceSettingsStore.Defaults().DisplaySlotsForGroup(PricePresetGroups.Codex);
 
         var normalized = PriceSettingsStore.Normalize(settings);
 
-        Assert.Equal(originalKeys, normalized.DisplaySlotsForGroup(PricePresetGroups.Codex));
+        Assert.Equal(expected, normalized.DisplaySlotsForGroup(PricePresetGroups.Codex));
         Assert.Equal(10, normalized.DisplayPresetsForGroup(PricePresetGroups.Codex).Count);
         Assert.Equal(7m, normalized.CodexPresets[0].UncachedInput);
         Assert.Single(normalized.CodexPresets, item => item.ModelId == "gpt-6.1-sol");
         var reloaded = PriceSettingsStore.Normalize(normalized.Clone());
-        Assert.Equal(originalKeys, reloaded.DisplaySlotsForGroup(PricePresetGroups.Codex));
+        Assert.Equal(expected, reloaded.DisplaySlotsForGroup(PricePresetGroups.Codex));
     }
 
     [Fact]
@@ -344,8 +345,8 @@ public sealed class PriceSettingsTests
         var settings = PriceSettingsStore.Defaults();
         var api = settings.CodexPresets.Single(item => item.Model == "MiMo V2.5 Pro API");
         var credits = settings.CodexPresets.Single(item => item.Model == "MiMo V2.5 Pro");
-        settings.DisplaySlots[PricePresetGroups.Codex] = new() { api.SelectionKey, "", credits.SelectionKey };
-        settings.DisplaySlots[PricePresetGroups.Dsh] = new();
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Codex, [api.SelectionKey, "", credits.SelectionKey]);
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Dsh, []);
         api.Output = 17m;
 
         var normalized = PriceSettingsStore.Normalize(settings);
@@ -364,7 +365,7 @@ public sealed class PriceSettingsTests
     public void Gpt61_RemainsPricedWhenHiddenFromComparisonSlots()
     {
         var settings = PriceSettingsStore.Defaults();
-        settings.DisplaySlots[PricePresetGroups.Codex] = new();
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Codex, []);
         var usage = new TokenUsageBucket();
         usage.Add(new TokenUsageEvent(DateTimeOffset.UtcNow, 1_000_000, 500_000, 100_000, 0, 1_100_000, ModelId: "openai/gpt-6.1-sol"));
         var estimate = CodexModelCost.Estimate(usage, settings.CodexPresets);
@@ -381,7 +382,7 @@ public sealed class PriceSettingsTests
     {
         var settings = PriceSettingsStore.Defaults();
         settings.CodexPresets.RemoveAll(item => item.ModelId == "gpt-6.1-terra");
-        settings.DisplaySlots[PricePresetGroups.Codex] = new();
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Codex, []);
         var normalized = PriceSettingsStore.Normalize(settings);
         var usage = new TokenUsageBucket();
         usage.Add(new TokenUsageEvent(DateTimeOffset.UtcNow, 1_000_000, 500_000, 100_000, 0, 1_100_000,
@@ -400,6 +401,7 @@ public sealed class PriceSettingsTests
     [InlineData("gpt-6.1-terra", "GPT-6.1 Terra", 1, .05, 1.25, 5)]
     [InlineData("gpt-6.2-sol", "GPT-6.2 Sol", 2, .1, 2.5, 10)]
     [InlineData("gpt-6.2-astra", "GPT-6.2 Astra", 8, .4, 10, 40)]
+    [InlineData("gpt-6.3-astra", "GPT-6.3 Astra", 8, .4, 10, 40)]
     public void Normalize_UpgradesUntouchedOpenAiPlaceholderAndRetainsItsSlot(string id, string name, double input, double cached, double write, double output)
     {
         var settings = PriceSettingsStore.Defaults();
@@ -410,7 +412,7 @@ public sealed class PriceSettingsTests
             Source = CodexModelCost.PlaceholderPriceSource
         };
         settings.CodexPresets.Insert(0, placeholder);
-        settings.DisplaySlots[PricePresetGroups.Codex] = new() { placeholder.SelectionKey };
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Codex, [placeholder.SelectionKey]);
         var normalized = PriceSettingsStore.Normalize(settings);
         var sol = Assert.Single(normalized.CodexPresets, item => item.ModelId == id);
         Assert.Equal((decimal)input, sol.UncachedInput);
@@ -429,15 +431,16 @@ public sealed class PriceSettingsTests
     [Theory]
     [InlineData("gpt-6.2-sol", .62, 1.22)]
     [InlineData("gpt-6.2-astra", 2.48, 4.88)]
-    public void Gpt62_ExistingCatalogPricesDatedUsageWithoutChangingDisplaySlots(string modelId, double standard, double fastQuota)
+    [InlineData("gpt-6.3-astra", 2.48, 4.88)]
+    public void ExistingCatalogPricesDatedUsageWithoutChangingDisplaySlots(string modelId, double standard, double fastQuota)
     {
         var settings = PriceSettingsStore.Defaults();
         settings.CodexPresets.RemoveAll(item => item.ModelId == modelId);
-        settings.DisplaySlots[PricePresetGroups.Codex] = new();
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Codex, []);
         var normalized = PriceSettingsStore.Normalize(settings);
         var usage = new TokenUsageBucket();
         usage.Add(new TokenUsageEvent(DateTimeOffset.UtcNow, 200_000, 100_000, 40_000, 0, 240_000,
-            CacheWriteInputTokens: 20_000, ModelId: $"openai/{modelId}-2026-11-17", ServiceTier: "priority"));
+            CacheWriteInputTokens: 20_000, ModelId: $"openai/{modelId}-2026-12-11", ServiceTier: "priority"));
 
         var estimate = CodexModelCost.Estimate(usage, normalized.CodexPresets);
 
@@ -447,11 +450,12 @@ public sealed class PriceSettingsTests
         Assert.Equal((decimal)fastQuota, estimate.QuotaEquivalentCost);
     }
 
-    [Fact]
-    public void Gpt62_DatedPlaceholderKeepsTheBaseModelCustomPrice()
+    [Theory]
+    [InlineData("gpt-6.2-sol", 2)]
+    [InlineData("gpt-6.3-astra", 8)]
+    public void DatedPlaceholderKeepsTheBaseModelCustomPrice(string modelId, int publishedInput)
     {
-        const string modelId = "gpt-6.2-sol";
-        const string datedId = "gpt-6.2-sol-2026-11-17";
+        var datedId = $"{modelId}-2026-12-11";
         var settings = PriceSettingsStore.Defaults();
         settings.CodexPresets.Single(item => item.ModelId == modelId).UncachedInput = 3m;
         settings.CodexPresets.Insert(0, new PricePreset
@@ -464,7 +468,23 @@ public sealed class PriceSettingsTests
         var normalized = PriceSettingsStore.Normalize(settings);
 
         Assert.Equal(3m, Assert.Single(normalized.CodexPresets, item => item.ModelId == modelId).UncachedInput);
-        Assert.Equal(2m, Assert.Single(normalized.CodexPresets, item => item.ModelId == datedId).UncachedInput);
+        Assert.Equal(publishedInput, Assert.Single(normalized.CodexPresets, item => item.ModelId == datedId).UncachedInput);
+        var usage = new TokenUsageBucket();
+        usage.Add(new TokenUsageEvent(DateTimeOffset.UtcNow, 100_000, 0, 0, 0, 100_000, ModelId: datedId));
+        Assert.Equal(publishedInput / 10m, CodexModelCost.Estimate(usage, normalized.CodexPresets).CompleteCost);
+    }
+
+    [Fact]
+    public void CodexDefaultsStartWithAstra63Sol62AndDeepSeekFlash()
+    {
+        foreach (var settings in new[] { new PriceSettings(), PriceSettingsStore.Defaults() })
+        {
+            var defaults = settings.DisplayPresetsForGroup(PricePresetGroups.Codex);
+            Assert.Equal(new[] { "GPT-6.3 Astra", "GPT-6.2 Sol", "V4.1 Flash" },
+                defaults.Take(3).Select(item => item.Model));
+            Assert.Single(defaults, item => item.ModelId == "gpt-6.3-astra");
+            Assert.Single(defaults, item => item.ModelId == "gpt-6.2-astra");
+        }
     }
 
     [Fact]
@@ -493,7 +513,7 @@ public sealed class PriceSettingsTests
     }
 
     [Theory]
-    [InlineData("Codex", "OpenAI", "GPT-6.2 Sol")]
+    [InlineData("Codex", "OpenAI", "GPT-6.3 Astra")]
     [InlineData("Claude Code", "Claude", "Fable 5.1 API")]
     [InlineData("WorkBuddy", "Kimi（月之暗面）", "K3")]
     public void Defaults_PromoteNewestModelForRelevantSource(string group, string provider, string model)
@@ -563,7 +583,7 @@ public sealed class PriceSettingsTests
         Assert.Equal(0.02m, normalized.DeepSeekCachedInputPerMillion);
         Assert.Equal(4.00m, normalized.DeepSeekOutputPerMillion);
         Assert.DoesNotContain(normalized.CodexPresets, item => item.Provider == "DeepSeek" && item.Model == "V4 Flash");
-        Assert.Equal("V4.1 Flash", normalized.CodexPresets[1].Model);
+        Assert.Equal("V4.1 Flash", normalized.CodexPresets[2].Model);
         Assert.Equal("V4.1 Flash", normalized.ClaudeCodePresets[1].Model);
         Assert.Equal("V4.1 Flash", normalized.ZCodePresets[1].Model);
         Assert.Equal("V4.1 Flash", normalized.WorkBuddyPresets[1].Model);

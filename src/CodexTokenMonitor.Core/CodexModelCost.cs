@@ -111,7 +111,7 @@ internal static class CodexModelCost
     public static decimal? FastQuotaMultiplier(string modelId) => ModelKey(modelId) switch
     {
         "gpt-6-astra" or "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-sol" or "gpt-6-luna" or "gpt-5.6-sol" or "gpt-5.6-terra" or "gpt-5.6-luna" or "gpt-5.5" or ReserveModelId => 2.5m,
-        "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-5.4" => 2m,
+        "gpt-6.3-astra" or "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-5.4" => 2m,
         _ => null
     };
 
@@ -303,6 +303,7 @@ internal static class CodexModelCost
     public static string DefaultModelId(string provider, string model) =>
         string.Equals(provider, "OpenAI", StringComparison.OrdinalIgnoreCase) ? model switch
         {
+            "GPT-6.3 Astra" => "gpt-6.3-astra",
             "GPT-6.2 Sol" => "gpt-6.2-sol",
             "GPT-6.2 Astra" => "gpt-6.2-astra",
             "GPT-6.1 Sol" => "gpt-6.1-sol",

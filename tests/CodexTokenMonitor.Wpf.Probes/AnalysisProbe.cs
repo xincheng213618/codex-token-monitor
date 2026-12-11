@@ -101,11 +101,12 @@ internal static class AnalysisProbe
         var models = new[]
         {
             (Id: "gpt-6.2-sol", PreviousId: "gpt-6.1-sol", Label: "6.2 sol"),
-            (Id: "gpt-6.2-astra", PreviousId: "gpt-6-astra", Label: "6.2 astra")
+            (Id: "gpt-6.2-astra", PreviousId: "gpt-6-astra", Label: "6.2 astra"),
+            (Id: "gpt-6.3-astra", PreviousId: "gpt-6.2-astra", Label: "6.3 astra")
         };
         foreach (var model in models)
         {
-            var snapshot = $"openai/{model.Id.ToUpperInvariant()}-2026-11-18";
+            var snapshot = $"openai/{model.Id.ToUpperInvariant()}-2026-12-11";
             var color = QuotaCycleModelPalette.GetColor(model.Id);
             Require(QuotaCycleModelPalette.ShortName(model.Id) == model.Label &&
                     QuotaCycleModelPalette.ShortName(snapshot) == model.Label,
@@ -116,8 +117,8 @@ internal static class AnalysisProbe
         }
 
         Require(models.Select(model => QuotaCycleModelPalette.GetColor(model.Id)).Distinct().Count() == models.Length,
-            "GPT-6.2 Sol and Astra use different colors");
-        Results.Add(new { check = "gpt-6.2-model-palette" });
+            "GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra use different colors");
+        Results.Add(new { check = "gpt-6.2-model-palette", astra63 = true });
     }
 
     private static async Task CheckCachedWindowsAndResolvedPeriodsAsync(
@@ -426,66 +427,40 @@ internal static class AnalysisProbe
             "quota-share references also render when there are no calibrated models");
         Require(!Get<TextBlock>(window, "ModelCapacityValue").Text.Contains("样本不足"),
             "dated model ids share the reference identity without a duplicate insufficient-sample label");
-        CheckRecentAstraCapacityPresentation(window, analysis);
+        CheckFittedModelComparison(window, analysis);
         await CheckModelCompositionModesAsync(window, period, capacities);
     }
 
-    private static void CheckRecentAstraCapacityPresentation(Window window, QuotaCycleAnalysisResult original)
+    private static void CheckFittedModelComparison(Window window, QuotaCycleAnalysisResult original)
     {
+        const string older = "gpt-6.2-astra";
+        const string newer = "gpt-6.3-astra";
         var models = new[]
         {
-            original.Models[0] with { ModelId = "gpt-6.2-sol" },
-            original.Models[1] with { ModelId = "gpt-6.2-astra" }
+            original.Models[0] with { ModelId = older },
+            original.Models[1] with { ModelId = newer }
         };
-        var band = original.Bands[0] with { Models = models, DominantModel = "gpt-6.2-sol" };
-        var analysis = original with { Models = models, Bands = new[] { band }, DominantModel = "gpt-6.2-sol" };
-        var periodStart = analysis.Period.PeriodStart;
-        var sol = new QuotaModelCapacityEstimate("gpt-6.2-sol", 12, 1042m, 1000m, 1100m,
-            QuotaModelCapacitySource.CurrentPeriodBlended, periodStart);
-        var historical = new QuotaModelCapacityEstimate("gpt-6.2-astra", 2, 1273m, 994m, 1770m,
-            QuotaModelCapacitySource.CurrentPeriodBlended, periodStart);
-        var report = new QuotaModelCapacityReport("Pro 20x", new[] { sol, historical });
-        var recent = new AstraRecentQuotaCapacity(2, 772m, 700m, 850m, periodStart.AddHours(1), false);
-        var costValue = Get<TextBlock>(window, "ModelCapacityValue");
-        var tokenValue = Get<TextBlock>(window, "ModelTokenCapacityValue");
-        var costBadge = Get<Border>(window, "ModelCapacityBadge");
-
-        Invoke(window, "ApplyResult", analysis, report with { AstraRecent = recent });
-        Require(costValue.Text.Contains($"6.2 sol ≈${1042m:N0}") && costValue.Text.Contains($"6.2 astra ≈${772m:N0}") &&
-                costValue.Text.Contains("2 段，近期实测外推，待校准") && !costValue.Text.Contains($"${1273m:N0}"),
-            "preliminary Astra observations replace its historical figure while keeping Sol's figure");
-        Require(tokenValue.Text.Contains($"{96.5m:N1}M Token（2 段，近期实测外推，待校准）") &&
-                !tokenValue.Text.Contains($"{159.125m:N1}M Token"),
-            "Astra token capacity uses the preliminary price extrapolation once");
-        Require(costBadge.ToolTip is string preliminaryTooltip && preliminaryTooltip.Contains($"${1273m:N0}"),
-            "preliminary Astra retains the historical calibration in the tooltip");
-
-        var calibrated = historical with
-        {
-            AverageFullQuotaCost = recent.FullQuotaCost,
-            MinimumFullQuotaCost = recent.MinimumFullQuotaCost,
-            MaximumFullQuotaCost = recent.MaximumFullQuotaCost,
-            Source = QuotaModelCapacitySource.RecentAstraObserved
-        };
-        Invoke(window, "ApplyResult", analysis, report with
-        {
-            Estimates = new[] { sol, calibrated },
-            AstraRecent = recent with { SampleCount = 4, IsCalibrated = true }
-        });
-        Require(costValue.Text.Contains("4 段，近期实测校准") && tokenValue.Text.Contains("4 段，近期实测校准") &&
-                !costValue.Text.Contains("待校准") && !tokenValue.Text.Contains("待校准"),
-            "promoted Astra observations are labelled as calibrated in both estimates");
-        Require(costValue.Text.Split("6.2 astra", StringSplitOptions.None).Length == 2 &&
-                tokenValue.Text.Split("6.2 astra", StringSplitOptions.None).Length == 2,
-            "calibrated Astra appears once in each estimate");
-
+        var band = original.Bands[0] with { Models = models, DominantModel = older };
+        var analysis = original with { Models = models, Bands = [band], DominantModel = older };
+        var baseline = new QuotaModelCapacityEstimate(older, 8, 800m, 750m, 900m,
+            QuotaModelCapacitySource.CurrentPeriodBlended, analysis.Period.PeriodStart);
+        var current = new QuotaModelCapacityEstimate(newer, 1, 2000m, 1700m, 2500m,
+            QuotaModelCapacitySource.CurrentPeriodInferred, analysis.Period.PeriodStart, MixedBandCount: 1);
+        var report = new QuotaModelCapacityReport("Pro 20x", [baseline, current]);
+        var cost = Get<TextBlock>(window, "ModelCapacityValue");
+        var tokens = Get<TextBlock>(window, "ModelTokenCapacityValue");
         Invoke(window, "ApplyResult", analysis, report);
-        Require(costValue.Text.Contains($"6.2 astra ≈${1273m:N0}") &&
-                !costValue.Text.Contains("近期实测") && !tokenValue.Text.Contains("近期实测"),
-            "Astra falls back to the historical result when recent data is unavailable");
-        Require(costBadge.ToolTip is string fallbackTooltip && !fallbackTooltip.Contains("最新样本"),
-            "the fallback tooltip clears the previous recent sample details");
-        Results.Add(new { check = "recent-astra-capacity", preliminary = true, calibrated = true, fallback = true });
+        Require(cost.Text.Contains($"6.2 astra ≈${800m:N0}") && cost.Text.Contains($"6.3 astra ≈${2000m:N0}") &&
+                cost.Text.Contains("本期混用推算") && cost.Text.Contains("本期稳健回归"),
+            "both Astra generations show their fitted estimates and sources");
+        Require(tokens.Text.Contains($"{100m:N1}M Token") && tokens.Text.Contains($"{250m:N1}M Token") &&
+                tokens.ToolTip is string detail && detail.Contains($"6.3 astra / 6.2 astra ≈ {2.5:N2}×"),
+            "same-mix comparisons calculate ratios directly from the supplied fits");
+        Invoke(window, "ApplyResult", analysis, report with { Estimates = [baseline] });
+        Require(tokens.Text.Contains("本期占比外推") && tokens.ToolTip is string fallback &&
+                !fallback.Contains("6.3 astra / 6.2 astra"),
+            "a quota-share extrapolation cannot replace a missing fitted ratio");
+        Results.Add(new { check = "fitted-model-comparison", sources = true, ratio = true, fallbackExcluded = true });
     }
 
     private static async Task CheckModelCompositionModesAsync(

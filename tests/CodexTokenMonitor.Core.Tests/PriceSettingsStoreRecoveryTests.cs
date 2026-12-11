@@ -13,6 +13,7 @@ public sealed class PriceSettingsStoreRecoveryTests
     [InlineData("{\"DisplaySlots\":null}")]
     [InlineData("{\"DisplaySlots\":{\"Codex\":null}}")]
     [InlineData("{\"DisplaySlots\":{\"Codex\":[null]}}")]
+    [InlineData("{\"DisplaySlots\":{\"CodexV2\":[null]}}")]
     public void InvalidSettingsRemainIntactAndCannotBeReplacedWithFallback(string contents)
     {
         using var isolated = new IsolatedSettings();
@@ -23,6 +24,39 @@ public sealed class PriceSettingsStoreRecoveryTests
         Assert.NotEmpty(diagnostics.Warnings);
         Assert.Throws<JsonException>(() => PriceSettingsStore.Save(fallback.Clone()));
         Assert.Equal(contents, File.ReadAllText(isolated.Path));
+    }
+
+    [Fact]
+    public void UpgradeResetsOnlyCodexSlotsOnceAndHonorsLaterEdits()
+    {
+        using var isolated = new IsolatedSettings();
+        var legacy = PriceSettingsStore.Defaults();
+        legacy.CodexPresets.RemoveAll(item => item.ModelId == "gpt-6.3-astra");
+        legacy.CodexPresets.Reverse();
+        var sol = legacy.CodexPresets.Single(item => item.ModelId == "gpt-6.2-sol");
+        sol.UncachedInput = 17m;
+        var oldChoice = legacy.CodexPresets.Single(item => item.Model == "Opus 5.5 API").SelectionKey;
+        legacy.DisplaySlots["Codex"] = [oldChoice, "", sol.SelectionKey];
+        legacy.DisplaySlots["DSH"] = ["", legacy.DshPresets[2].SelectionKey];
+        File.WriteAllText(isolated.Path, JsonSerializer.Serialize(legacy));
+
+        var upgraded = PriceSettingsStore.Load(forceReload: true);
+        Assert.Equal(new[] { "GPT-6.3 Astra", "GPT-6.2 Sol", "V4.1 Flash" },
+            upgraded.DisplayPresetsForGroup(PricePresetGroups.Codex).Take(3).Select(item => item.Model));
+        Assert.Equal(17m, upgraded.DisplayPresetsForGroup(PricePresetGroups.Codex)[1].UncachedInput);
+        Assert.Equal(legacy.DisplaySlotsForGroup(PricePresetGroups.Dsh), upgraded.DisplaySlotsForGroup(PricePresetGroups.Dsh));
+        var persisted = JsonSerializer.Deserialize<PriceSettings>(File.ReadAllText(isolated.Path))!;
+        Assert.DoesNotContain("Codex", persisted.DisplaySlots.Keys);
+        Assert.Equal(PriceSettingsStore.Defaults().DisplaySlotsForGroup(PricePresetGroups.Codex),
+            persisted.DisplaySlots["CodexV2"]);
+
+        var edited = upgraded.Clone();
+        edited.SetDisplaySlotsForGroup(PricePresetGroups.Codex, [oldChoice, "", sol.SelectionKey]);
+        PriceSettingsStore.Save(edited);
+        // Reformat to force a fresh deserialization instead of reusing the in-memory snapshot.
+        File.AppendAllText(isolated.Path, Environment.NewLine);
+        var reloaded = PriceSettingsStore.Load(forceReload: true);
+        Assert.Equal(edited.DisplaySlotsForGroup(PricePresetGroups.Codex), reloaded.DisplaySlotsForGroup(PricePresetGroups.Codex));
     }
 
     [Fact]

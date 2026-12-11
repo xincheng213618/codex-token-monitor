@@ -838,6 +838,71 @@ public sealed class QuotaCycleAnalysisCalculatorTests
     }
 
     [Fact]
+    public void SingleMixedBandCannotBypassTheMinimumResidualForANewModel()
+    {
+        var result = ResultWithBands(
+            RegressionBand(0, 5m, ("model-a", 50m)),
+            RegressionBand(1, 5m, ("model-a", 50m)),
+            RegressionBand(2, 5m, ("model-a", 48m), ("model-b", 6m)));
+        var prior = CapacityEstimate("model-a", 1000m, Start);
+        Assert.Empty(QuotaModelCapacityEstimator.InferMixedModels(result, [prior]));
+        Assert.DoesNotContain(RobustQuotaModelCapacityEstimator.EstimateMixedBaselines(result),
+            item => item.ModelId == "model-b");
+    }
+
+    [Fact]
+    public void HighPriceShareWithNegligibleFittedQuotaIsNotACalibration()
+    {
+        var result = ResultWithBands(
+            RegressionBand(0, 5m, ("model-a", 50m)),
+            RegressionBand(1, 5m, ("model-a", 49m), ("model-b", 5m)),
+            RegressionBand(2, 5m, ("model-a", 48m), ("model-b", 10m)));
+        var estimate = Assert.Single(RobustQuotaModelCapacityEstimator.EstimateMixedBaselines(result));
+        Assert.Equal("model-a", estimate.ModelId);
+        Assert.Equal(1000m, estimate.AverageFullQuotaCost, 4);
+    }
+
+    [Fact]
+    public void SamePriceAstraGenerationsUseTheJointFitEvenWhenALegacyOverrideExists()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "QuotaJointFit-" + Guid.NewGuid().ToString("N"));
+        using var caches = MonitorCachePaths.PushLocalAppDataRoot(root);
+        const string older = "gpt-6.2-astra";
+        const string newer = "gpt-6.3-astra";
+        var bands = new[]
+        {
+            RegressionBand(0, 5m, (older, 32m), (newer, 20m)),
+            RegressionBand(1, 5m, (older, 8m), (newer, 80m)),
+            RegressionBand(2, 5m, (older, 20m), (newer, 50m))
+        };
+        var result = ResultWithBandsAndModels(bands, bands[0].Models.ToArray()) with
+        {
+            UsageSamples = [new QuotaCycleUsageSample(Start, 1_000_000, 900_000, 0, 10_000, 1_010_000, 1)]
+        };
+        SubscriptionPlanStore.Save([new SubscriptionPlanRecord
+        {
+            Id = "plan", StartLocal = Start, EndLocal = Start.AddDays(8), PlanName = "Pro 20x", AmountCny = 1m
+        }]);
+        using (var connection = MonitorSettingsDatabase.OpenConnection(MonitorSettingsDatabase.Path))
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                CREATE TABLE astra_recent_quota_capacities AS SELECT 'Pro 20x' AS plan_name,
+                    8 AS sample_count, '400' AS full_quota_cost, '390' AS minimum_full_quota_cost,
+                    '410' AS maximum_full_quota_cost, $latest AS latest_sample_at, 1 AS is_calibrated
+                """;
+            command.Parameters.AddWithValue("$latest", Start.AddDays(6).ToUniversalTime().ToString("O"));
+            command.ExecuteNonQuery();
+        }
+        var report = QuotaModelCapacityCalibrationService.Build(result.Period, result, null);
+        Assert.Equal(800m, report.Estimates.Single(e => e.ModelId == older).AverageFullQuotaCost, 4);
+        Assert.Equal(2000m, report.Estimates.Single(e => e.ModelId == newer).AverageFullQuotaCost, 4);
+        var tokens = QuotaModelTokenCapacityCalculator.Calculate(result, report, PricePreset.Defaults());
+        Assert.Equal(2.5m, tokens.Rows.Single(e => e.ModelId == newer).FullQuotaMillionTokens /
+            tokens.Rows.Single(e => e.ModelId == older).FullQuotaMillionTokens, 4);
+    }
+
+    [Fact]
     public void IdenticalMixturesCannotInventSeparateModelCapacities()
     {
         var result = ResultWithBands(Enumerable.Range(0, 4)

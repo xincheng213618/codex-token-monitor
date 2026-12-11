@@ -106,13 +106,12 @@ public partial class QuotaCycleAnalysisWindow : Window
                 if (preview.CacheWarnings.Count == 0 && (cachedAnalysis.HasData ||
                     deferSparseCachedDetails && (cachedAnalysis.Tokens > 0 || cachedAnalysis.EquivalentCost > 0m)))
                 {
-                    if (deferSparseCachedDetails && !cachedAnalysis.ObservedBands.Any() &&
-                        preview.Value.Capacities.AstraRecent is null)
+                    if (deferSparseCachedDetails && !cachedAnalysis.ObservedBands.Any())
                         ApplyCachedSummary(cachedAnalysis);
                     else
                     {
                         ApplyResult(cachedAnalysis, preview.Value.Capacities);
-                        if (preview.Value.Capacities.Estimates.Count == 0 && preview.Value.Capacities.AstraRecent is null)
+                        if (preview.Value.Capacities.Estimates.Count == 0)
                             ModelCapacityValue.Text = "缓存预览 · 模型动态估算将在数据补齐后更新";
                     }
                     hasSuccessfulResult = true;
@@ -288,7 +287,7 @@ public partial class QuotaCycleAnalysisWindow : Window
         var tokenCapacities = QuotaModelTokenCapacityCalculator.Calculate(
             result, capacities, PriceSettingsStore.Current.CodexPresets);
         ApplyModelCapacityEstimate(result, capacities, tokenCapacities);
-        ApplyModelTokenCapacity(tokenCapacities, capacities.AstraRecent);
+        ApplyModelTokenCapacity(tokenCapacities);
 
         var average = result.EstimatedFullQuotaCost ?? 0m;
         var consumptionRows = QuotaConsumptionTimelineCalculator.BuildBands(result)
@@ -408,8 +407,7 @@ public partial class QuotaCycleAnalysisWindow : Window
         QuotaModelCapacityReport report,
         QuotaModelTokenCapacityReport tokenCapacities)
     {
-        var recent = report.AstraRecent;
-        var values = report.Estimates.Where(item => recent is null || !IsAstraModel(item.ModelId)).Select(item =>
+        var values = report.Estimates.Select(item =>
         {
             var source = item.Source switch
             {
@@ -418,7 +416,6 @@ public partial class QuotaCycleAnalysisWindow : Window
                     ? "历史回归+本期"
                     : "本期稳健回归",
                 QuotaModelCapacitySource.PreviousPeriodApproved => "历史稳健值",
-                QuotaModelCapacitySource.RecentAstraObserved => "近期实测校准",
                 _ => "本期混用推算"
             };
             var pureBandCount = Math.Max(0, item.BandCount - item.MixedBandCount);
@@ -439,10 +436,8 @@ public partial class QuotaCycleAnalysisWindow : Window
         var estimatedModels = report.Estimates
             .Select(item => QuotaModelTokenCapacityCalculator.ModelKey(item.ModelId))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var extrapolations = tokenCapacities.Rows.Where(item => item.IsShareExtrapolation &&
-            (recent is null || !IsAstraModel(item.ModelId))).ToList();
+        var extrapolations = tokenCapacities.Rows.Where(item => item.IsShareExtrapolation).ToList();
         estimatedModels.UnionWith(extrapolations.Select(item => item.ModelId));
-        if (recent is not null) estimatedModels.Add(AstraRecentQuotaCalibration.ModelId);
         var referenceValues = extrapolations.Select(item =>
             $"{QuotaCycleModelPalette.ShortName(item.ModelId)} ≈{FormatMoney(item.FullQuotaCost)} [本期占比外推，仅供参考]");
         var insufficient = result.Models
@@ -453,11 +448,6 @@ public partial class QuotaCycleAnalysisWindow : Window
             .Take(2)
             .Select(item => $"{QuotaCycleModelPalette.ShortName(item)} 样本不足");
         var display = values.ToList();
-        if (recent is not null)
-        {
-            display.Add($"{QuotaCycleModelPalette.ShortName(AstraRecentQuotaCalibration.ModelId)} ≈{FormatMoney(recent.FullQuotaCost)} " +
-                $"[{FormatMoney(recent.MinimumFullQuotaCost)}–{FormatMoney(recent.MaximumFullQuotaCost)}，{AstraRecentLabel(recent)}]");
-        }
         display.AddRange(referenceValues);
         display.AddRange(insufficient);
         ModelCapacityValue.Text = display.Count > 0
@@ -468,38 +458,22 @@ public partial class QuotaCycleAnalysisWindow : Window
             "本期可计价分段按模型成本联合回归更新。缺少可靠历史的模型按其余模型的历史估算推算，标记为“本期混用推算”，" +
             "常规回归区间包含其他模型估算范围及额度读数取整的影响，不代表独立实测或统计置信区间。" +
             "尚无校准的模型按本期折算代价 ÷ 归因额度降幅 × 100% 外推，标为“本期占比外推”，仅供参考，不纳入历史校准。";
-        if (recent is not null)
-        {
-            var latestSampleAt = recent.LatestSampleAt.ToOffset(CodexUsageReader.BeijingOffset);
-            var detail = $"\n6.2 Astra 使用纯普速的独立 1% 额度样本，最新样本 {latestSampleAt:MM-dd HH:mm}（北京时间）。";
-            if (!recent.IsCalibrated)
-            {
-                detail += "近 7 天至少 4 段，最高与最低折算代价相差不超过 20% 后自动校准。";
-                var previous = report.Estimates.FirstOrDefault(item => IsAstraModel(item.ModelId));
-                if (previous is not null)
-                    detail += $"Astra 常规模型校准值为 {FormatMoney(previous.AverageFullQuotaCost)}。";
-            }
-            tooltip += detail;
-        }
         ModelCapacityBadge.ToolTip = tooltip;
     }
 
-    private void ApplyModelTokenCapacity(QuotaModelTokenCapacityReport report, AstraRecentQuotaCapacity? recent)
+    private void ApplyModelTokenCapacity(QuotaModelTokenCapacityReport report)
     {
-        if (report.Rows.Count == 0 && report.UnestimatedModels.Count == 0 && recent is null)
+        if (report.Rows.Count == 0 && report.UnestimatedModels.Count == 0)
         {
             ModelTokenCapacityValue.Text = report.UnavailableReason;
             ModelTokenCapacityValue.ToolTip = null;
             return;
         }
-        var rows = report.Rows.Where(item => recent is null || !IsAstraModel(item.ModelId)).ToList();
-        var recentRow = report.AstraRecent;
-        if (recentRow is not null) rows.Add(recentRow);
+        var rows = report.Rows;
         var values = rows.Select(item =>
             $"{QuotaCycleModelPalette.ShortName(item.ModelId)}：100% ≈ {item.FullQuotaMillionTokens:N1}M Token" +
-            (recent is not null && IsAstraModel(item.ModelId) ? $"（{AstraRecentLabel(recent)}）" :
-                item.IsShareExtrapolation ? "（本期占比外推）" : ""));
-        var missing = report.UnestimatedModels.Where(model => recentRow is null || !IsAstraModel(model.ModelId)).Select(model =>
+            (item.IsShareExtrapolation ? "（本期占比外推）" : ""));
+        var missing = report.UnestimatedModels.Select(model =>
             $"{QuotaCycleModelPalette.ShortName(model.ModelId)}：{model.Reason switch
             {
                 QuotaModelTokenCapacityMissingReason.MissingPrice => "未设置可用价格",
@@ -508,10 +482,7 @@ public partial class QuotaCycleAnalysisWindow : Window
                 QuotaModelTokenCapacityMissingReason.ZeroTokenCost => "当前 Token 构成的折算代价为 0",
                 _ => "估算超出可用范围"
             }}");
-        var display = values.Concat(missing).ToList();
-        if (recent is not null && recentRow is null && !report.UnestimatedModels.Any(model => IsAstraModel(model.ModelId)))
-            display.Add($"{QuotaCycleModelPalette.ShortName(AstraRecentQuotaCalibration.ModelId)}：近期样本暂无可用 Token 折算");
-        ModelTokenCapacityValue.Text = string.Join("   ·   ", display);
+        ModelTokenCapacityValue.Text = string.Join("   ·   ", values.Concat(missing));
         var uncached = TokenCountMath.SubtractNonNegative(
             TokenCountMath.SubtractNonNegative(report.InputTokens, report.CachedInputTokens),
             report.CacheWriteInputTokens);
@@ -529,17 +500,16 @@ public partial class QuotaCycleAnalysisWindow : Window
                     : $"样本估算范围 {item.MinimumMillionTokens:N1}–{item.MaximumMillionTokens:N1}M。"))) +
             "\n缓存比例、输出比例或速度模式变化时，可用 Token 量也会变化；此处为同套餐样本估算。" +
             "本期占比外推只作参考；缺少价格或可用归因额度降幅时暂不显示数值，其已有用量仍保留在模型构成中。";
+        var fitted = rows.Where(row => !row.IsShareExtrapolation && row.FullQuotaMillionTokens > 0m).ToArray();
+        if (isCodexAnalysis && fitted.Length >= 2)
+        {
+            var comparisons = fitted.SelectMany((row, index) => fitted.Skip(index + 1).Select(other =>
+                $"{QuotaCycleModelPalette.ShortName(row.ModelId)} / {QuotaCycleModelPalette.ShortName(other.ModelId)} " +
+                $"≈ {(double)row.FullQuotaMillionTokens / (double)other.FullQuotaMillionTokens:N2}×"));
+            ModelTokenCapacityValue.ToolTip += "\n\n同构成满额 Token 比值（含混用推算，排除占比外推）\n" +
+                string.Join("\n", comparisons);
+        }
     }
-
-    private static bool IsAstraModel(string modelId) =>
-        QuotaModelTokenCapacityCalculator.ModelKey(modelId) == AstraRecentQuotaCalibration.ModelId;
-
-    private static string AstraRecentLabel(AstraRecentQuotaCapacity recent) => recent switch
-    {
-        { IsCarriedForward: true } => $"{recent.SampleCount} 段，沿用上次实测校准",
-        { IsCalibrated: true } => $"{recent.SampleCount} 段，近期实测校准",
-        _ => $"{recent.SampleCount} 段，近期实测外推，待校准"
-    };
 
     private void Chart_BandSelected(object? sender, QuotaCycleAnalysisBand band)
     {

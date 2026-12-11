@@ -126,6 +126,7 @@ public sealed class CodexModelUsageTests
     [InlineData("gpt-6.1-terra", "fast", 2.5)]
     [InlineData("gpt-6-sol", "fast", 2.5)]
     [InlineData("gpt-6-luna", "fast", 2.5)]
+    [InlineData("gpt-6.3-astra", "fast", 2)]
     [InlineData("gpt-5.4", "priority", 2)]
     public void FastQuotaWeightOnlyChangesFastSubsetAndLeavesComparisonTokensAlone(string model, string tier, double multiplier)
     {
@@ -168,6 +169,21 @@ public sealed class CodexModelUsageTests
         Assert.Equal(0, result.UnknownTierEvents);
         Assert.Contains("Ultrafast 1 条", result.SpeedDescription);
         Assert.Contains("· Fast 1 条 · Ultrafast 1 条", CodexModelCost.DescribeModels(bucket));
+    }
+
+    [Fact]
+    public void Gpt63AstraDoesNotInheritGpt62UltrafastRate()
+    {
+        var usage = new TokenUsageBucket();
+        usage.Add(new TokenUsageEvent(Day, 100_000, 0, 0, 0, 100_000,
+            ModelId: "openai/gpt-6.3-astra-2026-12-11", ServiceTier: "ultrafast"));
+
+        var cost = CodexModelCost.Estimate(usage, PricePreset.Defaults());
+
+        Assert.Equal(.8m, cost.CompleteCost);
+        Assert.Equal(.8m, cost.QuotaEquivalentCost);
+        Assert.Equal(1, cost.UnknownUltrafastRateEvents);
+        Assert.Equal(0m, cost.UltrafastSurcharge);
     }
 
     [Fact]

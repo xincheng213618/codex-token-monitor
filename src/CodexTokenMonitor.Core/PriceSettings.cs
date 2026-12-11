@@ -33,12 +33,21 @@ internal sealed class PriceSettings
     public const int DefaultDisplaySlotCount = 10;
     public Dictionary<string, List<string>> DisplaySlots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // Only the Codex comparison layout changes. The price catalog keeps its original group key.
+    private static string DisplaySlotKey(string group) =>
+        group == PricePresetGroups.Codex ? "CodexV2" : group;
+
+    public void SetDisplaySlotsForGroup(string group, List<string> slots) =>
+        DisplaySlots[DisplaySlotKey(PricePresetGroups.Normalize(group))] = slots;
+
     public List<string> DisplaySlotsForGroup(string group)
     {
         group = PricePresetGroups.Normalize(group);
-        var keys = DisplaySlots.TryGetValue(group, out var saved)
+        // An older Codex catalog may still start with a previous generation of models.
+        var keys = DisplaySlots.TryGetValue(DisplaySlotKey(group), out var saved)
             ? saved.Take(DefaultDisplaySlotCount).ToList()
-            : PresetsForGroup(group).Take(DefaultDisplaySlotCount).Select(item => item.SelectionKey).ToList();
+            : (group == PricePresetGroups.Codex ? PricePreset.DefaultsForGroup(group) : PresetsForGroup(group))
+                .Take(DefaultDisplaySlotCount).Select(item => item.SelectionKey).ToList();
         while (keys.Count < DefaultDisplaySlotCount) keys.Add("");
         return keys;
     }
@@ -262,6 +271,8 @@ internal sealed class PricePreset
             Preset("Xiaomi", "MiMo V2.5 Pro", "Credits", "Credits / token", 1m, 300.00m, 2.50m, 600.00m, "MiMo token plan"),
             Preset("OpenAI", "GPT-6.2 Sol", "$", "USD / 1M tokens", 1_000_000m, 2m, 0.10m, 10m,
                 "https://developers.openai.com/api/docs/models/gpt-6.2-sol (Standard, ≤272K, 30m cache write)", cacheWrite: 2.50m),
+            Preset("OpenAI", "GPT-6.3 Astra", "$", "USD / 1M tokens", 1_000_000m, 8m, 0.40m, 40m,
+                "https://developers.openai.com/api/docs/models/gpt-6.3-astra (Standard, ≤272K, 30m cache write)", cacheWrite: 10m),
             Preset("OpenAI", "GPT-6.2 Astra", "$", "USD / 1M tokens", 1_000_000m, 8m, 0.40m, 40m,
                 "https://developers.openai.com/api/docs/models/gpt-6.2-astra (Standard, ≤272K, 30m cache write)", cacheWrite: 10m),
             Preset("OpenAI", "GPT-6 Astra", "$", "USD / 1M tokens", 1_000_000m, 10m, 1m, 50m, "https://developers.openai.com/api/docs/models/gpt-6-astra (Standard)", cacheWrite: 12.5m),
@@ -424,26 +435,32 @@ internal sealed class PricePreset
         return value.Contains(pattern, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static List<PricePreset> ApplyDefaultDisplayOrder(List<PricePreset> presets, string group)
+    internal static List<PricePreset> ApplyDefaultDisplayOrder(List<PricePreset> presets, string group)
     {
-        var preferred = PricePresetGroups.Normalize(group) switch
+        (string Provider, string Model)[] preferred = PricePresetGroups.Normalize(group) switch
         {
-            PricePresetGroups.ClaudeCode => ("Claude", "Fable 5.1 API"),
-            PricePresetGroups.ZCode => ("智谱/Z.AI", "GLM-5.3 Flash"),
-            PricePresetGroups.WorkBuddy => ("Kimi（月之暗面）", "K3"),
-            PricePresetGroups.Dsh => ("DeepSeek", "V4.1 Flash"),
-            PricePresetGroups.Kimi => ("Kimi（月之暗面）", "K2.8 Preview"),
-            PricePresetGroups.Qoder => ("通义千问", "Qwen3 Coder Plus <=32K"),
-            PricePresetGroups.Gemini => ("Google", "Gemini 4 Carbon"),
-            _ => ("OpenAI", "GPT-6.2 Sol")
+            PricePresetGroups.ClaudeCode => [("Claude", "Fable 5.1 API")],
+            PricePresetGroups.ZCode => [("智谱/Z.AI", "GLM-5.3 Flash")],
+            PricePresetGroups.WorkBuddy => [("Kimi（月之暗面）", "K3")],
+            PricePresetGroups.Dsh => [("DeepSeek", "V4.1 Flash")],
+            PricePresetGroups.Kimi => [("Kimi（月之暗面）", "K2.8 Preview")],
+            PricePresetGroups.Qoder => [("通义千问", "Qwen3 Coder Plus <=32K")],
+            PricePresetGroups.Gemini => [("Google", "Gemini 4 Carbon")],
+            _ => [
+                ("OpenAI", "GPT-6.3 Astra"),
+                ("OpenAI", "GPT-6.2 Sol"),
+                ("DeepSeek", "V4.1 Flash"),
+                ("Xiaomi", "MiMo V2.5 Pro"),
+                ("OpenAI", "GPT-6.2 Astra")
+            ]
         };
         var ordered = new List<PricePreset>();
-        var first = presets.FirstOrDefault(item =>
-            string.Equals(item.Provider, preferred.Item1, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(item.Model, preferred.Item2, StringComparison.OrdinalIgnoreCase));
-        if (first is not null)
+        foreach (var key in preferred)
         {
-            ordered.Add(first);
+            var match = presets.FirstOrDefault(item =>
+                string.Equals(item.Provider, key.Provider, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(item.Model, key.Model, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) ordered.Add(match);
         }
 
         ordered.AddRange(presets.Where(item => !ordered.Any(existing => SameCatalogPreset(existing, item))));
@@ -829,7 +846,7 @@ internal static class PriceSettingsStore
             // Selection keys carry identity only; costs always come from the live catalog.
             var keys = settings.DisplaySlotsForGroup(group);
             var catalog = normalized.PresetsForGroup(group);
-            normalized.DisplaySlots[group] = keys.Select(key =>
+            normalized.SetDisplaySlotsForGroup(group, keys.Select(key =>
             {
                 if (catalog.Any(item => string.Equals(item.SelectionKey, key, StringComparison.OrdinalIgnoreCase))) return key;
                 var original = settings.PresetsForGroup(group).FirstOrDefault(item =>
@@ -837,7 +854,7 @@ internal static class PriceSettingsStore
                 var migratedKey = original is null ? "" : NormalizePreset(original, group).SelectionKey;
                 return catalog.Any(item => string.Equals(item.SelectionKey, migratedKey, StringComparison.OrdinalIgnoreCase))
                     ? migratedKey : "";
-            }).ToList();
+            }).ToList());
         }
         return normalized;
     }
@@ -917,12 +934,11 @@ internal static class PriceSettingsStore
 
     private static List<PricePreset> ApplyDefaultDisplayOrder(List<PricePreset> presets, string group)
     {
+        if (PricePresetGroups.Normalize(group) == PricePresetGroups.Codex)
+            return PricePreset.ApplyDefaultDisplayOrder(presets, group);
+
         var preferred = new (string Group, string Provider, string Model)[]
         {
-            ("Codex", "OpenAI", "GPT-6.2 Sol"),
-            ("Codex", "DeepSeek", "V4.1 Flash"),
-            ("Codex", "Xiaomi", "MiMo V2.5 Pro"),
-            ("Codex", "OpenAI", "GPT-6.2 Astra"),
             ("Claude Code", "Claude", "Fable 5.1 API"),
             ("Claude Code", "DeepSeek", "V4.1 Flash"),
             ("Claude Code", "Xiaomi", "MiMo V2.5 Pro"),
@@ -1027,7 +1043,7 @@ internal static class PriceSettingsStore
         if (normalized.Provider == "OpenAI" && CodexModelCost.IsPending(normalized))
         {
             var modelId = CodexModelCost.ModelKey(normalized.ModelId);
-            if (modelId is "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6.2-sol" or "gpt-6.2-astra")
+            if (modelId is "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-6.3-astra")
             {
                 var published = PricePreset.Defaults().Single(item => item.ModelId == modelId);
                 published.Group = normalized.Group;

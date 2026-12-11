@@ -545,8 +545,9 @@ internal partial class ModelPricesWindow : Window
         if (loadedSettings is not null)
         {
             var previousKey = selected.Preset.SelectionKey;
-            loadedSettings.DisplaySlots[CurrentGroup()] = loadedSettings.DisplaySlotsForGroup(CurrentGroup())
-                .Select(key => key == previousKey ? editor.Result.SelectionKey : key).ToList();
+            var group = CurrentGroup();
+            loadedSettings.SetDisplaySlotsForGroup(group, loadedSettings.DisplaySlotsForGroup(group)
+                .Select(key => key == previousKey ? editor.Result.SelectionKey : key).ToList());
         }
         selected.Replace(editor.Result);
         activeView?.Refresh();

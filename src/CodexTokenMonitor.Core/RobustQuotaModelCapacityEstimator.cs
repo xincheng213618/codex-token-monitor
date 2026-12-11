@@ -83,6 +83,12 @@ internal static class RobustQuotaModelCapacityEstimator
                 return Array.Empty<QuotaModelCapacityEstimate>();
             var capacity = (decimal)capacityValue;
             var count = observations.Count(observation => observation.Coefficients[index] > 0d);
+            // A cost share can exaggerate the actual quota contribution of a
+            // new model. Recheck exposure after solving. A single mixed band
+            // needs the independent baseline and residual bounds in InferMixedModels.
+            var fittedDrop = observations.Sum(row => row.Coefficients[index]) * state[index] * 100d;
+            if (count < 2 || fittedDrop <= (double)QuotaModelCapacityEstimator.MinimumResidualDropPercent)
+                continue;
             // The range reports sensitivity to omitting one observed band;
             // it is not an invented percentage or a confidence interval.
             var range = sensitivity.Select(solution => (double)scale / solution![index])

@@ -99,8 +99,6 @@ internal sealed class QuotaCycleAnalysisQueryService(
 
     private sealed class DefaultSource : IQuotaCycleAnalysisSource
     {
-        private readonly AstraRecentQuotaCalibration astraCalibration = new();
-
         public IReadOnlyList<CodexQuotaSnapshot> ReadSnapshots(DateTimeOffset start, DateTimeOffset end, CancellationToken token) =>
             UsageSourceReaders.Codex.ReadCachedAndHistoricalQuotaSnapshots(start, end, token);
 
@@ -109,10 +107,7 @@ internal sealed class QuotaCycleAnalysisQueryService(
             QuotaCycleAnalysisCalculator.Build(period, currentWeek, bandSizePercent, token);
 
         public QuotaModelCapacityReport BuildCapacities(CodexQuotaCycle period, QuotaCycleAnalysisResult analysis,
-            CodexQuotaCycle? previousPeriod, CancellationToken token)
-        {
-            var report = QuotaModelCapacityCalibrationService.Build(period, analysis, previousPeriod, token);
-            return astraCalibration.Apply(analysis, report, token);
-        }
+            CodexQuotaCycle? previousPeriod, CancellationToken token) =>
+            QuotaModelCapacityCalibrationService.Build(period, analysis, previousPeriod, token);
     }
 }

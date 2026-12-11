@@ -122,7 +122,7 @@ internal partial class PriceSettingsWindow : Window
     {
         var settings = loadedSettings!.Clone();
         foreach (var group in PricePresetGroups.All)
-            settings.DisplaySlots[group] = groupRows[group].Select(row => row.SelectedModel?.SelectionKey ?? "").ToList();
+            settings.SetDisplaySlotsForGroup(group, groupRows[group].Select(row => row.SelectedModel?.SelectionKey ?? "").ToList());
         return settings;
     }
     private void ModelPricesButton_Click(object sender, RoutedEventArgs e)
@@ -159,7 +159,7 @@ internal partial class PriceSettingsWindow : Window
         if (!CanEdit || loadedSettings is null) return;
         var group = CurrentGroup();
         loadedSettings = CollectSettings();
-        loadedSettings.DisplaySlots[group] = PriceSettingsStore.Defaults().DisplaySlotsForGroup(group);
+        loadedSettings.SetDisplaySlotsForGroup(group, PriceSettingsStore.Defaults().DisplaySlotsForGroup(group));
         BuildRows();
         SetStatus("已恢复当前来源的默认展示位置，点击保存设置后生效。");
     }

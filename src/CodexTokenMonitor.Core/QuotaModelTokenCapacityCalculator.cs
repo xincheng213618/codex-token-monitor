@@ -35,10 +35,7 @@ internal sealed record QuotaModelTokenCapacityReport(
     long TotalTokens,
     IReadOnlyList<QuotaModelTokenCapacityRow> Rows,
     IReadOnlyList<QuotaModelTokenCapacityMissingModel> UnestimatedModels,
-    string UnavailableReason)
-{
-    public QuotaModelTokenCapacityRow? AstraRecent { get; init; }
-}
+    string UnavailableReason);
 
 /// <summary>
 /// Converts each model's calibrated full-quota cost to token capacity using the
@@ -79,7 +76,6 @@ internal static class QuotaModelTokenCapacityCalculator
             .Select(item => ModelKey(item.ModelId)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failures = new Dictionary<string, QuotaModelTokenCapacityMissingReason>(StringComparer.OrdinalIgnoreCase);
         var hasTokenMix = usage.TotalTokens > 0 && (usage.InputTokens > 0 || usage.OutputTokens > 0);
-        QuotaModelTokenCapacityRow? astraRecent = null;
         QuotaModelTokenCapacityReport Report(IReadOnlyList<QuotaModelTokenCapacityRow> rows, string reason)
         {
             var estimated = rows.Select(item => item.ModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -90,7 +86,7 @@ internal static class QuotaModelTokenCapacityCalculator
                         !catalog.ContainsKey(model) ? QuotaModelTokenCapacityMissingReason.MissingPrice :
                         !hasTokenMix ? QuotaModelTokenCapacityMissingReason.MissingTokenMix :
                         failures.GetValueOrDefault(model, QuotaModelTokenCapacityMissingReason.InsufficientCalibration)))
-                    .ToArray(), reason) { AstraRecent = astraRecent };
+                    .ToArray(), reason);
         }
         if (!hasTokenMix)
             return Report(Array.Empty<QuotaModelTokenCapacityRow>(), "本周期没有可用于估算的 Token 构成");
@@ -153,10 +149,6 @@ internal static class QuotaModelTokenCapacityCalculator
             if (BuildRow(group.Key, preset, fullCost.Value, fullCost.Value, fullCost.Value, attributedDrop) is { } row)
                 rows.Add(row);
         }
-        if (capacities.AstraRecent is { } recent &&
-            catalog.TryGetValue(AstraRecentQuotaCalibration.ModelId, out var astraPreset))
-            astraRecent = BuildRow(AstraRecentQuotaCalibration.ModelId, astraPreset, recent.FullQuotaCost,
-                recent.MinimumFullQuotaCost, recent.MaximumFullQuotaCost);
         return Report(rows.OrderByDescending(item => item.FullQuotaMillionTokens).ToArray(),
             rows.Count == 0 ? "没有同时具备可用价格和同套餐满额估算的模型" : "");
     }

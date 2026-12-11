@@ -105,11 +105,6 @@ internal static class QuotaCycleAnalysisCalculator
         return analysis with
         {
             CalibrationAnalysis = calibrationAnalysis,
-            AstraSampleRangeStart = start,
-            AstraCapacitySamples = !cacheOnly && period.IsCurrent &&
-                analysis.Models.Any(model => AstraRecentQuotaCalibration.IsAstra(model.ModelId))
-                ? AstraQuotaCapacitySamples.Collect(usageRows, snapshots, cancellationToken)
-                : [],
             // Forecast throughput uses original event times, not the accumulated
             // usage assigned to a later quota anchor by the cost analysis.
             UsageSamples = usageRows.Select(QuotaCycleUsageSample.From).ToArray()
@@ -760,8 +755,6 @@ internal sealed record QuotaCycleAnalysisResult(
     public IReadOnlyList<QuotaCycleUsageSample> UsageSamples { get; init; } = Array.Empty<QuotaCycleUsageSample>();
     public decimal BandSizePercent { get; init; } = QuotaCycleAnalysisCalculator.DefaultBandSizePercent;
     public QuotaCycleAnalysisResult? CalibrationAnalysis { get; init; }
-    public DateTimeOffset? AstraSampleRangeStart { get; init; }
-    public IReadOnlyList<AstraQuotaCapacitySample> AstraCapacitySamples { get; init; } = [];
     public long UnattributedTokens { get; init; }
     public decimal UnattributedCost { get; init; }
     public long PendingTokens { get; init; }

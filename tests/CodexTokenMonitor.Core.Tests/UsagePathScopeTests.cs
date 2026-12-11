@@ -8,6 +8,14 @@ public sealed class UsagePathScopeTests
     private static readonly DateTimeOffset Day = new(2026, 8, 24, 0, 0, 0, TimeSpan.FromHours(8));
 
     [Fact]
+    public async Task DefaultTestContextKeepsPriceMigrationsAwayFromLiveSettings()
+    {
+        await Task.Yield();
+        Assert.True(MonitorCachePaths.IsIsolated);
+        Assert.NotEqual(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), MonitorCachePaths.LocalAppData);
+    }
+
+    [Fact]
     public void NestedScopesRestoreBothRoots()
     {
         using var fixture = new IsolatedPaths();

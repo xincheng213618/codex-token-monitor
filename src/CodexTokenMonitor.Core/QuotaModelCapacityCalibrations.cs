@@ -5,8 +5,7 @@ internal enum QuotaModelCapacitySource
     CurrentPeriodApproved,
     CurrentPeriodBlended,
     PreviousPeriodApproved,
-    CurrentPeriodInferred,
-    RecentAstraObserved
+    CurrentPeriodInferred
 }
 
 internal sealed record QuotaModelCapacityEstimate(
@@ -26,10 +25,7 @@ internal sealed record QuotaModelCapacityEstimate(
 
 internal sealed record QuotaModelCapacityReport(
     string PlanName,
-    IReadOnlyList<QuotaModelCapacityEstimate> Estimates)
-{
-    public AstraRecentQuotaCapacity? AstraRecent { get; init; }
-}
+    IReadOnlyList<QuotaModelCapacityEstimate> Estimates);
 
 internal static class QuotaModelCapacityEstimator
 {

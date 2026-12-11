@@ -58,7 +58,7 @@ try {
         @{ check = 'cached-windows-corruption-recovery'; successfulObjectsPreservedDuringFailure = $true; tooltipsCleared = $true },
         @{ check = 'estimate-opens-curve-on-demand'; embeddedCurveLoaded = $false; childRuntimeShared = $true },
         @{ check = 'cycle-corruption-recovery'; sameTableAndChartPreservedDuringFailure = $true; tooltipCleared = $true },
-        @{ check = 'recent-astra-capacity'; preliminary = $true; calibrated = $true; fallback = $true },
+        @{ check = 'fitted-model-comparison'; sources = $true; ratio = $true; fallbackExcluded = $true },
         @{ check = 'single-window-close'; cachedPreviewVisibleBehindGate = $true; previewDoesNotWriteTimeline = $true; dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true },
         @{ check = 'parent-shutdown'; childDrained = $true; latePublication = $false; newQueryRejected = $true },
         @{ check = 'isolation-and-exit'; isolatedRoot = $fixtureRoot; mainWindowConstructed = $false; sharingServerStarted = $false; allClosed = $true; appServerReads = 0 }

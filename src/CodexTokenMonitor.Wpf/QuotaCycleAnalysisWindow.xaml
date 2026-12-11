@@ -253,7 +253,8 @@
                                FontSize="11" FontWeight="SemiBold"
                                Text="100% → 0% 预计 Token · 统一按本周期 Token 构成，普通短上下文" />
                     <TextBlock x:Name="ModelTokenCapacityValue" Foreground="{StaticResource TextBrush}"
-                               FontSize="11" Text="等待模型校准" TextWrapping="Wrap" Margin="0,3,0,0" />
+                               FontSize="11" Text="等待模型校准" TextWrapping="Wrap" Margin="0,3,0,0"
+                               ToolTipService.ShowDuration="30000" />
                 </StackPanel>
             </Border>
         </Grid>
