@@ -5,6 +5,14 @@ namespace CodexTokenMonitor.Tests;
 
 public sealed class GeminiModuleTests : IDisposable
 {
+    [Theory]
+    [InlineData("1.5.27\r\n", "1.5.27")]
+    [InlineData("agy version v1.5.28-rc.1+win", "1.5.28-rc.1+win")]
+    [InlineData("Installation target uses version 1.5.27", null)]
+    [InlineData("", null)]
+    public void CliInstallAcceptsOnlyVerifiedVersionOutput(string output, string? expected) =>
+        Assert.Equal(expected, GeminiCliInstaller.ParseVersion(output));
+
     private readonly string root;
 
     public GeminiModuleTests()

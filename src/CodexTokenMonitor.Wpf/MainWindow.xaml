@@ -277,10 +277,16 @@
                     <ColumnDefinition Width=".95*" /><ColumnDefinition Width=".95*" />
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="192" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,14,0" ToolTip="Gemini 任务正常结束后，通过 Antigravity CLI 更新 5 小时剩余额度与重置时间。">
+                <StackPanel Grid.Column="0" Margin="0,0,14,0">
                     <TextBlock Text="5h 额度" Style="{StaticResource QuotaCaption}" />
                     <TextBlock x:Name="GeminiBlockValue" Text="--" Style="{StaticResource QuotaValue}" Foreground="{StaticResource AccentBrush}" />
                     <TextBlock x:Name="GeminiBlockDetail" Style="{StaticResource QuotaDetail}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                    <TextBlock x:Name="GeminiCliInstallLink" Style="{StaticResource QuotaDetail}" Visibility="Collapsed">
+                        <Hyperlink x:Name="GeminiCliInstallAction" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold"
+                                   Click="GeminiCliInstall_Click" ToolTip="运行 Google 官方安装脚本，完成后自动查询额度。">
+                            <Run x:Name="GeminiCliInstallActionText" Text="安装 Antigravity CLI" />
+                        </Hyperlink>
+                    </TextBlock>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="0,0,14,0" ToolTip="Gemini 任务正常结束后，通过 Antigravity CLI 更新 7 天剩余额度与重置时间。">
                     <TextBlock Text="7d 额度" Style="{StaticResource QuotaCaption}" />

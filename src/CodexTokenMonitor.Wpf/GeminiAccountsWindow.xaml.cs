@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 
 namespace CodexTokenMonitor;
 
@@ -20,6 +21,18 @@ internal partial class GeminiAccountsWindow : Window
     private async void Refresh_Click(object sender, RoutedEventArgs e) =>
         await ReloadAsync(successMessage: "已同步当前账号。", progressMessage: "正在同步当前账号…", synchronizeCurrent: true);
 
+    internal void SetCliInstallRequired(bool required) =>
+        CliInstallPrompt.Visibility = required ? Visibility.Visible : Visibility.Collapsed;
+
+    internal Func<Window, Button, Task>? InstallCli { get; init; }
+
+    private async void InstallCli_Click(object sender, RoutedEventArgs e)
+    {
+        if (InstallCli is null) return;
+        await InstallCli(this, InstallCliButton);
+        if (IsVisible) await ReloadAsync();
+    }
+
     private async void AddAccount_Click(object sender, RoutedEventArgs e)
     {
         if (MessageBox.Show(this, "将保存当前会话并重新打开 Antigravity 的登录界面。请先保存工作并结束正在运行的任务。残留的 Antigravity 后台进程会一并退出。继续？",
@@ -31,7 +44,7 @@ internal partial class GeminiAccountsWindow : Window
 
     private async void RemoveAccount_Click(object sender, RoutedEventArgs e)
     {
-        if (AccountsList.SelectedItem is not GeminiSavedAccount account) return;
+        if (AccountsList.SelectedItem is not AccountRow { Account: var account }) return;
         if (MessageBox.Show(this, $"移除 {account.Email} 在本机的切换记录？", Title,
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
@@ -40,7 +53,7 @@ internal partial class GeminiAccountsWindow : Window
 
     private async void SwitchAccount_Click(object sender, RoutedEventArgs e)
     {
-        if (AccountsList.SelectedItem is not GeminiSavedAccount account || IsCurrent(account)) return;
+        if (AccountsList.SelectedItem is not AccountRow { Account: var account, IsCurrent: false }) return;
         if (MessageBox.Show(this, $"切换到 {account.Email} 会关闭并重新启动 Antigravity，残留的 Antigravity 后台进程也会退出。请先保存工作并结束正在运行的任务。现在切换？",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
@@ -58,18 +71,26 @@ internal partial class GeminiAccountsWindow : Window
         StatusText.Text = progressMessage;
         try
         {
+            SetCliInstallRequired(await Task.Run(() => GeminiCliQuotaReader.FindExecutable() is null));
             if (operation is not null) await operation();
             Func<GeminiAccountState> readState = synchronizeCurrent ? service.SynchronizeCurrent : service.ReadState;
-            var state = await Task.Run(readState);
+            var (state, rows) = await Task.Run(() =>
+            {
+                var state = readState();
+                var now = BeijingClock.Now;
+                var rows = state.Accounts.Select(account => AccountRow.Create(account, state.CurrentEmail, now))
+                    .OrderByDescending(row => row.IsCurrent).ToArray();
+                return (state, rows);
+            });
             var emailChanged = hasReadAccount && !string.Equals(currentEmail, state.CurrentEmail, StringComparison.OrdinalIgnoreCase);
             hasReadAccount = true;
             currentEmail = state.CurrentEmail;
             CurrentAccountText.Text = currentEmail ?? "未检测到已登录的个人 Google 账号";
 
-            var selectedId = (AccountsList.SelectedItem as GeminiSavedAccount)?.Id;
-            AccountsList.ItemsSource = state.Accounts;
-            AccountsList.SelectedItem = state.Accounts.FirstOrDefault(a => a.Id == selectedId)
-                ?? state.Accounts.FirstOrDefault(a => !IsCurrent(a)) ?? state.Accounts.FirstOrDefault();
+            var selectedId = (AccountsList.SelectedItem as AccountRow)?.Account.Id;
+            AccountsList.ItemsSource = rows;
+            AccountsList.SelectedItem = rows.FirstOrDefault(row => row.Account.Id == selectedId)
+                ?? rows.FirstOrDefault(row => !row.IsCurrent) ?? rows.FirstOrDefault();
             StatusText.Text = synchronizeCurrent && currentEmail is null
                 ? "请在 Antigravity 桌面版的账号设置中确认登录状态，再点「刷新」。"
                 : successMessage;
@@ -92,17 +113,35 @@ internal partial class GeminiAccountsWindow : Window
 
     internal event EventHandler? CurrentAccountChanged;
 
-    private bool IsCurrent(GeminiSavedAccount account) =>
-        string.Equals(account.Email, currentEmail, StringComparison.OrdinalIgnoreCase);
-
     private void UpdateButtons()
     {
-        var selected = AccountsList.SelectedItem as GeminiSavedAccount;
+        var selected = AccountsList.SelectedItem as AccountRow;
         AccountsList.IsEnabled = !isBusy;
         RefreshButton.IsEnabled = !isBusy;
         CloseButton.IsEnabled = !isBusy;
         AddAccountButton.IsEnabled = !isBusy;
+        InstallCliButton.IsEnabled = !isBusy;
         RemoveAccountButton.IsEnabled = !isBusy && selected is not null;
-        SwitchAccountButton.IsEnabled = !isBusy && selected is not null && !IsCurrent(selected);
+        SwitchAccountButton.IsEnabled = !isBusy && selected is { IsCurrent: false };
+    }
+
+    private sealed record AccountRow(GeminiSavedAccount Account, bool IsCurrent, string Remaining, string Reset, string QuotaDetail)
+    {
+        public string LoginStatus => IsCurrent ? "当前" : "";
+
+        public static AccountRow Create(GeminiSavedAccount account, string? currentEmail, DateTimeOffset now)
+        {
+            var isCurrent = string.Equals(account.Email, currentEmail, StringComparison.OrdinalIgnoreCase);
+            if (GeminiRateLimitLog.ReadLastCliWeek(account.Id) is not { } reading)
+                return new(account, isCurrent, "暂无读数", "—", "等待该账号的 Antigravity CLI 读数。");
+
+            var reset = reading.ResetAt.ToOffset(CodexUsageReader.BeijingOffset);
+            var observed = reading.ObservedAt.ToOffset(CodexUsageReader.BeijingOffset);
+            var expired = reset <= now;
+            var remaining = $"{100 - reading.UsedPercent:0.#}%";
+            var detail = expired ? "预计重置时间已过，等待新读数。" : "显示该账号上次读取的额度。";
+            return new(account, isCurrent, expired ? $"{remaining} · 待更新" : remaining, $"{reset:MM-dd HH:mm}",
+                $"{detail}\n上次读取 {observed:yyyy-MM-dd HH:mm:ss}（北京时间）");
+        }
     }
 }

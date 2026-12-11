@@ -20,6 +20,7 @@ internal partial class GeminiQuotaWindow : Window
     private readonly Func<Task> refreshQuota;
     private readonly Func<string?>? quotaStatus;
     private readonly Func<(string? AccountId, string? Email)>? quotaAccount;
+    private readonly Func<bool>? cliInstallRequired;
     private readonly MonitorRuntime? runtime;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private CancellationTokenSource? historyLoad;
@@ -32,6 +33,7 @@ internal partial class GeminiQuotaWindow : Window
     internal GeminiQuotaCycleUsage? OpenCycle { get; private set; }
     internal string? OpenCycleAccountId { get; private set; }
     internal Func<Task>? QueryQuotaOnAccountChange { get; init; }
+    internal Func<Window, Button, Task>? InstallCli { get; init; }
 
     public GeminiQuotaWindow(
         Func<GeminiActivitySnapshot?> activity,
@@ -39,7 +41,8 @@ internal partial class GeminiQuotaWindow : Window
         Func<Task> refreshQuota,
         MonitorRuntime? runtime = null,
         Func<string?>? quotaStatus = null,
-        Func<(string? AccountId, string? Email)>? quotaAccount = null)
+        Func<(string? AccountId, string? Email)>? quotaAccount = null,
+        Func<bool>? cliInstallRequired = null)
     {
         InitializeComponent();
         this.activity = activity;
@@ -47,6 +50,7 @@ internal partial class GeminiQuotaWindow : Window
         this.refreshQuota = refreshQuota;
         this.quotaStatus = quotaStatus;
         this.quotaAccount = quotaAccount;
+        this.cliInstallRequired = cliInstallRequired;
         this.runtime = runtime;
 
         CycleHistoryGrid.SelectionChanged += (_, _) => UpdateQuotaAnalysisButtons();
@@ -79,9 +83,16 @@ internal partial class GeminiQuotaWindow : Window
         ManualToBox.Value = Math.Round((decimal)Math.Clamp(100 - used, 0, 100), 0);
     }
 
+    private async void InstallCli_Click(object sender, RoutedEventArgs e)
+    {
+        if (InstallCli is null) return;
+        await InstallCli(this, InstallCliButton);
+        await RefreshViewAsync();
+    }
+
     private async void ManageAccounts_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new GeminiAccountsWindow { Owner = this };
+        var dialog = new GeminiAccountsWindow { Owner = this, InstallCli = InstallCli };
         dialog.CurrentAccountChanged += async (_, _) => await RefreshSharedQuotaAsync(query: QueryQuotaOnAccountChange);
         dialog.ShowDialog();
         ManageAccountsButton.IsEnabled = false;
@@ -385,9 +396,11 @@ internal partial class GeminiQuotaWindow : Window
         var fiveHour = CurrentCliWindow(snapshot?.FiveHourWindow);
         var week = CurrentCliWindow(snapshot?.WeekWindow);
         var status = quotaStatus?.Invoke();
-        QuotaStatusText.Text = status ?? (fiveHour is not null && week is not null
-            ? "Antigravity CLI 自动同步"
-            : WaitingForQuotaDetail);
+        var needsCli = cliInstallRequired?.Invoke() == true;
+        InstallCliButton.Visibility = needsCli ? Visibility.Visible : Visibility.Collapsed;
+        QuotaStatusText.Text = needsCli
+            ? $"{GeminiCliInstallFeedback.MissingCli}。点击安装后会检查版本并自动同步额度。"
+            : status ?? (fiveHour is not null && week is not null ? "Antigravity CLI 自动同步" : WaitingForQuotaDetail);
         ApplyCard(ClaudeQuotaWindowKind.FiveHour, fiveHour, samples,
             FiveHourTotalValue, FiveHourSourceTag, FiveHourQuotaDetail, FiveHourSampleDetail, accountScoped, status);
         ApplyCard(ClaudeQuotaWindowKind.Week, week, samples,

@@ -65,8 +65,11 @@ internal static class GeminiCliQuotaReader
         return null;
     }
 
-    private static async Task<(int ExitCode, string Output, string Error)> RunAsync(
-        string executable, string[] arguments, CancellationToken cancellationToken)
+    private static Task<(int ExitCode, string Output, string Error)> RunAsync(
+        string executable, string[] arguments, CancellationToken cancellationToken) =>
+        RunAsync(CreateStartInfo(executable, arguments), cancellationToken);
+
+    internal static ProcessStartInfo CreateStartInfo(string executable, string[] arguments)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -84,7 +87,13 @@ internal static class GeminiCliQuotaReader
         start.Environment["TERM"] = "dumb";
         start.Environment["CODEX_TOKEN_MONITOR_GEMINI_QUOTA"] = "1";
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        return start;
+    }
 
+    internal static async Task<(int ExitCode, string Output, string Error)> RunAsync(
+        ProcessStartInfo start, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new InvalidOperationException("无法启动 Antigravity CLI。");
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);

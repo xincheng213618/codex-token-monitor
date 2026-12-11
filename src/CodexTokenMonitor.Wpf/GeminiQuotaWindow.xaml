@@ -45,6 +45,8 @@
             </Grid.RowDefinitions>
             <DockPanel Margin="0,0,0,8">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="InstallCliButton" Style="{StaticResource PrimaryButton}" Content="安装 Antigravity CLI"
+                            Visibility="Collapsed" Margin="0,0,8,0" Click="InstallCli_Click" />
                     <Button x:Name="ManageAccountsButton" Style="{StaticResource ToolButton}" Content="账号管理"
                             Click="ManageAccounts_Click" />
                 </StackPanel>

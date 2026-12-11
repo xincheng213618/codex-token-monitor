@@ -122,6 +122,10 @@ internal static partial class MainWindowProbe
                 "Gemini shows a safe signed-out state beside account switching in the isolated workspace");
             await CheckGeminiAutomaticQuotaAsync();
             CheckGeminiWeeklyAccounts(window);
+            CheckGeminiAccountsInstallPrompt();
+            Require(GeminiCliInstallFeedback.Format(new(GeminiCliInstallStatus.Installed, "1.5.27")).Contains("1.5.27") &&
+                    GeminiCliInstallFeedback.Format(new(GeminiCliInstallStatus.VerificationFailed)).Contains("agy --version"),
+                "CLI installation reports the verified version or a verification failure");
             var claudeTab = tabs.Items.Cast<TabItem>().Single(item => Equals(item.Tag, UsageSource.ClaudeCode));
             var claudeIndex = tabs.Items.IndexOf(claudeTab);
             tabs.Items.Remove(claudeTab);
@@ -1216,6 +1220,8 @@ internal static partial class MainWindowProbe
         var geminiVisibility = gemini.Visibility;
         var codexDetail = Get<TextBlock>(window, "Quota5hDetail");
         var geminiDetail = Get<TextBlock>(window, "GeminiBlockDetail");
+        var installLink = Get<TextBlock>(window, "GeminiCliInstallLink");
+        var installRequiredBeforeCheck = installLink.Visibility == Visibility.Visible;
         var codexText = codexDetail.Text;
         var geminiText = geminiDetail.Text;
         try
@@ -1231,6 +1237,15 @@ internal static partial class MainWindowProbe
                 gemini.Measure(available);
                 Require(Math.Abs(codex.DesiredSize.Height - gemini.DesiredSize.Height) < 1,
                     $"multi-account Gemini summary matches Codex height at {width} DIP ({gemini.DesiredSize.Height:F1} vs {codex.DesiredSize.Height:F1})");
+
+                Invoke(window, "SetGeminiCliInstallRequired", true);
+                gemini.Measure(available);
+                Require(installLink.Visibility == Visibility.Visible && geminiDetail.Visibility == Visibility.Collapsed &&
+                        Math.Abs(codex.DesiredSize.Height - gemini.DesiredSize.Height) < 1,
+                    $"missing CLI shows an install link without increasing the quota panel height at {width} DIP");
+                Invoke(window, "SetGeminiCliInstallRequired", false);
+                Require(installLink.Visibility == Visibility.Collapsed && geminiDetail.Visibility == Visibility.Visible,
+                    "CLI detection replaces the install link with the quota reading");
             }
 
             Require(window.FindName("GeminiFiveHourCapacityValue") is null &&
@@ -1239,6 +1254,7 @@ internal static partial class MainWindowProbe
         }
         finally
         {
+            Invoke(window, "SetGeminiCliInstallRequired", installRequiredBeforeCheck);
             codexDetail.Text = codexText;
             geminiDetail.Text = geminiText;
             codex.Visibility = codexVisibility;
@@ -1252,7 +1268,9 @@ internal static partial class MainWindowProbe
         var fiveReset = now.AddHours(2);
         var weekReset = now.AddDays(3);
         GeminiActivitySnapshot? snapshot = null;
+        var needsCli = true;
         var refreshes = 0;
+        var installClicks = 0;
         GeminiQuotaWindowUsage MakeWindow(ClaudeQuotaWindowKind kind, DateTimeOffset reset, double used)
         {
             var start = reset - GeminiQuotaEstimator.Length(kind);
@@ -1267,19 +1285,64 @@ internal static partial class MainWindowProbe
                 FiveHourWindow: MakeWindow(ClaudeQuotaWindowKind.FiveHour, fiveReset, 17),
                 WeekWindow: MakeWindow(ClaudeQuotaWindowKind.Week, weekReset, 90));
             return Task.CompletedTask;
-        });
+        }, cliInstallRequired: () => needsCli)
+        {
+            InstallCli = (_, _) =>
+            {
+                installClicks++;
+                needsCli = false;
+                return Task.CompletedTask;
+            }
+        };
         try
         {
+            var installButton = Get<Button>(dialog, "InstallCliButton");
+            Require(installButton.Visibility == Visibility.Visible &&
+                    Get<TextBlock>(dialog, "QuotaStatusText").Text.Contains("未找到 Antigravity CLI"),
+                "quota details show the official install action for missing CLI");
+            installButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(installClicks == 1, "quota details start installation on the install button click");
             dialog.Show();
             await dialog.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             Require(refreshes == 1 && dialog.FindName("GetQuotaButton") is null,
                 "opening the Gemini detail fetches quota without a manual request button");
+            Require(installButton.Visibility == Visibility.Collapsed, "quota details hide setup after CLI detection");
             Require(Get<TextBlock>(dialog, "FiveHourTotalValue").Text == "83%" &&
                     Get<TextBlock>(dialog, "WeekTotalValue").Text == "10%" &&
                     Get<TextBlock>(dialog, "FiveHourSampleDetail").Text.Contains(fiveReset.ToString("MM-dd HH:mm")) &&
                     Get<TextBlock>(dialog, "WeekSampleDetail").Text.Contains(weekReset.ToString("MM-dd HH:mm")),
                 "detail shows both CLI percentages and reset times from the shared refresh");
             Results.Add(new { check = "gemini-cli-quota-auto-refresh" });
+        }
+        finally
+        {
+            dialog.Close();
+        }
+    }
+
+    private static void CheckGeminiAccountsInstallPrompt()
+    {
+        var installClicks = 0;
+        var dialog = new GeminiAccountsWindow
+        {
+            InstallCli = (_, _) =>
+            {
+                installClicks++;
+                return Task.CompletedTask;
+            }
+        };
+        try
+        {
+            var prompt = Get<Border>(dialog, "CliInstallPrompt");
+            dialog.SetCliInstallRequired(true);
+            Require(prompt.Visibility == Visibility.Visible &&
+                    Equals(Get<Button>(dialog, "InstallCliButton").Content, "安装 Antigravity CLI"),
+                "account management offers the install action when agy is missing");
+            Get<Button>(dialog, "InstallCliButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(installClicks == 1, "account management starts installation on the install button click");
+            dialog.SetCliInstallRequired(false);
+            Require(prompt.Visibility == Visibility.Collapsed, "account management hides setup after CLI detection");
+            Results.Add(new { check = "gemini-accounts-cli-install-prompt" });
         }
         finally
         {

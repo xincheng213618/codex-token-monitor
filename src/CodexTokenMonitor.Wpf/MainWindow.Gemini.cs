@@ -10,6 +10,8 @@ public partial class MainWindow
     private string? geminiQuotaAccountId;
     private string? geminiQuotaEmail;
     private string? geminiQuotaStatus;
+    private bool geminiCliInstallRequired;
+    private bool geminiCliInstalling;
     private string? geminiQuotaHookProblem;
     private (string AccountId, string? Status)? geminiLastQuotaAttempt;
     private Task? geminiActivityRefresh;
@@ -151,7 +153,10 @@ public partial class MainWindow
         var module = CurrentModule() as GeminiUsageModule;
         if (module is not null) ApplyGeminiQuotaSession(module, session);
         if (session.AccountId is not { } accountId || session.Email is not { } email)
+        {
+            if (module is not null) SetGeminiCliInstallRequired(GeminiCliQuotaReader.FindExecutable() is null);
             return module is null ? Task.CompletedTask : RefreshQuotaSummaryAsync();
+        }
 
         if (geminiQuotaReadAccountId == accountId && geminiQuotaRead is { IsCompleted: false } pending)
             return pending;
@@ -184,6 +189,7 @@ public partial class MainWindow
             var result = await GeminiCliQuotaReader.ReadAsync(cancellationToken);
             if (accounts.ReadQuotaSession().AccountId != accountId) return;
 
+            SetGeminiCliInstallRequired(result.Status == GeminiCliQuotaReadStatus.NotInstalled);
             if (result.AccountEmail is { } reported && !string.Equals(reported, email, StringComparison.OrdinalIgnoreCase))
             {
                 status = "CLI 登录账号不一致";
@@ -193,7 +199,7 @@ public partial class MainWindow
                 status = result.Status switch
                 {
                     GeminiCliQuotaReadStatus.Success => null,
-                    GeminiCliQuotaReadStatus.NotInstalled => "未找到 Antigravity CLI（agy）",
+                    GeminiCliQuotaReadStatus.NotInstalled => GeminiCliInstallFeedback.MissingCli,
                     _ => "本次 CLI 查询未取得额度"
                 };
                 if (result.Snapshot is { } snapshot)
@@ -211,6 +217,59 @@ public partial class MainWindow
 
     private string? RefreshGeminiQuotaAccount(GeminiUsageModule module) =>
         ApplyGeminiQuotaSession(module, GeminiAccountService.Instance.ReadQuotaSession());
+
+    private void SetGeminiCliInstallRequired(bool required)
+    {
+        geminiCliInstallRequired = required;
+        GeminiCliInstallLink.Visibility = required ? Visibility.Visible : Visibility.Collapsed;
+        GeminiBlockDetail.Visibility = required ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void GeminiCliInstall_Click(object sender, RoutedEventArgs e) => await InstallGeminiCliAsync(this);
+
+    private Task InstallGeminiCliAsync(Window owner, Button? action = null) => RunUiActionAsync(async () =>
+    {
+        if (geminiCliInstalling) return;
+
+        geminiCliInstalling = true;
+        GeminiCliInstallAction.IsEnabled = false;
+        GeminiCliInstallActionText.Text = "正在安装 CLI…";
+        var originalLabel = action?.Content;
+        if (action is not null)
+        {
+            action.IsEnabled = false;
+            action.Content = "正在安装 CLI…";
+        }
+
+        try
+        {
+            SetStatus("正在安装 Antigravity CLI…");
+            var result = await GeminiCliInstaller.InstallAsync(runtime.LifetimeToken);
+            var verified = result.Status is GeminiCliInstallStatus.Installed or GeminiCliInstallStatus.AlreadyInstalled;
+            if (verified)
+            {
+                SetGeminiCliInstallRequired(false);
+                await RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken));
+            }
+
+            if (isClosed || runtime.IsStopping) return;
+            var message = GeminiCliInstallFeedback.Format(result);
+            SetStatus(message);
+            MessageBox.Show(owner.IsVisible ? owner : this, message, "Antigravity CLI",
+                MessageBoxButton.OK, verified ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            geminiCliInstalling = false;
+            GeminiCliInstallAction.IsEnabled = true;
+            GeminiCliInstallActionText.Text = "安装 Antigravity CLI";
+            if (action is not null)
+            {
+                action.Content = originalLabel;
+                action.IsEnabled = true;
+            }
+        }
+    });
 
     private string? ApplyGeminiQuotaSession(GeminiUsageModule module, (string? AccountId, string? Email) session)
     {
@@ -403,7 +462,7 @@ public partial class MainWindow
 
     private async void GeminiAccountButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new GeminiAccountsWindow { Owner = this };
+        var dialog = new GeminiAccountsWindow { Owner = this, InstallCli = InstallGeminiCliAsync };
         dialog.CurrentAccountChanged += async (_, _) => await RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken));
         dialog.ShowDialog();
         await RunUiActionAsync(RefreshQuotaSummaryAsync);
@@ -419,9 +478,11 @@ public partial class MainWindow
             () => RefreshQuotaSummaryAsync(),
             runtime,
             quotaStatus: () => geminiQuotaStatus,
-            quotaAccount: () => (geminiQuotaAccountId, geminiQuotaEmail))
+            quotaAccount: () => (geminiQuotaAccountId, geminiQuotaEmail),
+            cliInstallRequired: () => geminiCliInstallRequired)
         {
             Owner = this,
+            InstallCli = InstallGeminiCliAsync,
             QueryQuotaOnAccountChange = () => RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken))
         };
         if (dialog.ShowDialog() != true || dialog.OpenCycle is not { } selected || isClosed) return;
