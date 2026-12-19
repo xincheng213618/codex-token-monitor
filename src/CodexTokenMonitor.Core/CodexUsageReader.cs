@@ -486,32 +486,8 @@ internal sealed class CodexUsageReader
         IEnumerable<CodexQuotaSnapshot> snapshots,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var filtered = MergeQuotaSnapshots(snapshots)
-            .Where(IsGeneralCodexQuotaSnapshot)
-            .OrderBy(item => item.SnapshotLocal)
-            .ToList();
-        if (filtered.Count == 0)
-        {
-            return filtered;
-        }
-
-        var useful = filtered.Where(HasTimelineQuotaUsage).ToList();
-        if (useful.Count > 0)
-        {
-            var usefulIndex = new QuotaTimelineSnapshotIndex(useful);
-            filtered = filtered
-                .Where(snapshot =>
-                    !IsZeroTimelineQuotaSnapshot(snapshot) ||
-                    !usefulIndex.AnyNearby(snapshot.SnapshotLocal, TimeSpan.FromMinutes(10),
-                        other => TimelineQuotaWindowsOverlap(snapshot, other)))
-                .ToList();
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        return CodexQuotaCycleReader.MarkTransientResetOutliers(filtered, cancellationToken)
+        return QuotaTimelineSnapshots.FilterAndMark(MergeQuotaSnapshots(snapshots), cancellationToken)
             .Where(item => !item.IsAnomaly)
-            .OrderBy(item => item.SnapshotLocal)
             .ToList();
     }
 
@@ -572,7 +548,7 @@ internal sealed class CodexUsageReader
                 return (ClampTimelinePercent(beforeUsed), beforeReset ?? afterReset);
             }
 
-            if (SameTimelineQuotaReset(beforeReset, afterReset) && afterUsed + 1m >= beforeUsed)
+            if (QuotaTimelineSnapshots.SameReset(beforeReset, afterReset) && afterUsed + 1m >= beforeUsed)
             {
                 var ratio = (decimal)((anchor - before.SnapshotLocal).TotalSeconds /
                                       (after.SnapshotLocal - before.SnapshotLocal).TotalSeconds);
@@ -585,29 +561,6 @@ internal sealed class CodexUsageReader
         return nearest is not null && Math.Abs((nearest.SnapshotLocal - anchor).TotalMinutes) <= 10
             ? (ClampTimelinePercent(usedSelector(nearest)!.Value), resetSelector(nearest))
             : (null, null);
-    }
-
-    private static bool IsZeroTimelineQuotaSnapshot(CodexQuotaSnapshot snapshot)
-    {
-        return snapshot.FiveHourUsedPercent == 0m && snapshot.WeekUsedPercent == 0m;
-    }
-
-    private static bool HasTimelineQuotaUsage(CodexQuotaSnapshot snapshot)
-    {
-        return (snapshot.FiveHourUsedPercent ?? 0m) > 0m ||
-               (snapshot.WeekUsedPercent ?? 0m) > 0m;
-    }
-
-    private static bool TimelineQuotaWindowsOverlap(CodexQuotaSnapshot first, CodexQuotaSnapshot second)
-    {
-        return SameTimelineQuotaReset(first.FiveHourResetAtLocal, second.FiveHourResetAtLocal) ||
-               SameTimelineQuotaReset(first.WeekResetAtLocal, second.WeekResetAtLocal);
-    }
-
-    private static bool SameTimelineQuotaReset(DateTimeOffset? first, DateTimeOffset? second)
-    {
-        return first is not null && second is not null &&
-               Math.Abs((first.Value - second.Value).TotalMinutes) <= 10;
     }
 
     private static decimal ClampTimelinePercent(decimal value)

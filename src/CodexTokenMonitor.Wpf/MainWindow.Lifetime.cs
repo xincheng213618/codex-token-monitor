@@ -22,6 +22,7 @@ public partial class MainWindow
         displayViewModel.Stop();
         IsEnabled = false;
         refreshTimer.Stop();
+        trendRequest?.Cancel();
         rhythmTimer.Stop();
         StopAutomaticTodayUpload();
         backgroundCacheWarmer.Dispose();
@@ -46,6 +47,7 @@ public partial class MainWindow
                 dataSharingServer?.StopAsync() ?? Task.CompletedTask,
                 backgroundCacheWarmer.Completion,
                 usageRefreshRunner.Completion,
+                quotaRefreshRunner.Completion,
                 cycleRefreshTask,
                 speedCompletion,
                 LastDisplayStore.FlushAsync()));

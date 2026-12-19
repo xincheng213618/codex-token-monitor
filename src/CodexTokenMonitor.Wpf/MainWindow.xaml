@@ -424,11 +424,40 @@
         </Border>
         <Grid x:Name="UsageDetailsPanel" Grid.Row="6" Visibility="{Binding ShowContent, Converter={StaticResource UsageVisibility}}" TextElement.FontWeight="Normal">
             <Grid.RowDefinitions><RowDefinition x:Name="TimelineRow" Height="0" /><RowDefinition x:Name="TimelineSplitterRow" Height="0" /><RowDefinition x:Name="BreakdownRow" Height="*" MinHeight="112" /></Grid.RowDefinitions>
-            <Border x:Name="UsageTrendPanel" Grid.Row="0" Visibility="{Binding Visibility, ElementName=TimelineHost}" Style="{StaticResource PanelBorder}" Padding="12,10">
+            <Border x:Name="UsageTrendPanel" Grid.Row="0" Visibility="{Binding Visibility, ElementName=TimelineHost}" Style="{StaticResource PanelBorder}" Padding="12,0,12,4">
                 <Grid x:Name="TimelineHost" Visibility="Collapsed">
-                    <Grid.RowDefinitions><RowDefinition Height="28" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <DockPanel LastChildFill="False" Margin="4,0"><TextBlock Text="用量趋势" Style="{StaticResource SectionTitle}" DockPanel.Dock="Left" /><TextBlock Text="Token / 时间" Foreground="{StaticResource MutedBrush}" FontSize="11" DockPanel.Dock="Right" /></DockPanel>
+                    <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <DockPanel>
+                        <TabControl x:Name="TrendViewTabs" DockPanel.Dock="Left" SelectedIndex="0"
+                                    ItemContainerStyle="{StaticResource DetailsTabItemStyle}" Visibility="Collapsed"
+                                    SelectionChanged="TrendViewTabs_SelectionChanged" AutomationProperties.Name="趋势图切换">
+                            <TabControl.Template>
+                                <ControlTemplate TargetType="TabControl">
+                                    <TabPanel IsItemsHost="True" />
+                                </ControlTemplate>
+                            </TabControl.Template>
+                            <TabItem Header="用量趋势" ToolTip="查看所选时间范围的 Token 用量" />
+                            <TabItem Header="消耗时间线" ToolTip="查看周期剩余额度，按近期实测节奏预测何时到 0%" />
+                        </TabControl>
+                        <TextBlock x:Name="TrendUnitText" Text="Token / 时间" Foreground="{StaticResource MutedBrush}"
+                                   FontSize="11" DockPanel.Dock="Right" Margin="0,0,4,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TrendTitle" Text="用量趋势" Style="{StaticResource SectionTitle}" Margin="4,0,0,0" VerticalAlignment="Center" />
+                        <StackPanel x:Name="TrendForecastLegend" DockPanel.Dock="Right" Orientation="Horizontal"
+                                    Visibility="Collapsed" VerticalAlignment="Center" Margin="8,0,4,0">
+                            <Line X2="20" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" VerticalAlignment="Center" />
+                            <TextBlock Text="实测" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="5,0,12,0" />
+                            <Line X2="20" Stroke="#BE752A" StrokeDashArray="3,2" StrokeThickness="2" VerticalAlignment="Center" />
+                            <TextBlock Text="预测" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="5,0,0,0" />
+                        </StackPanel>
+                        <TextBlock x:Name="TrendForecastText" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" FontWeight="SemiBold"
+                                   Margin="14,0,8,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                        <TextBlock x:Name="TrendForecastTiming" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                                   Visibility="{Binding Visibility, ElementName=TrendForecastLegend}" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
                     <local:WpfTokenTimelineControl x:Name="Timeline" Grid.Row="1" />
+                    <local:QuotaConsumptionTimelineChart x:Name="TrendForecastChart" Grid.Row="1" Compact="True" Visibility="Collapsed" />
+                    <TextBlock x:Name="TrendForecastEmpty" Grid.Row="1" Visibility="Collapsed" Foreground="{StaticResource MutedBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
             </Border>
             <GridSplitter x:Name="TimelineSplitter" Grid.Row="1" Height="4" Margin="0,3" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{StaticResource BorderBrush}" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" ShowsPreview="True" Visibility="Collapsed" />

@@ -10,7 +10,7 @@ MIT 许可与来源声明保存在 `docs/third-party/agent-speed`，发布包携
 | --- | --- |
 | .NET 10 | Core、WPF、测试、脚本及 CI 使用稳定 SDK；便携包自包含运行时 |
 | 统一测速 | AgentSpeedEngine：区间加权、三秒实时窗口、在途估算、部分/最终用量更新、响应归属去重 |
-| 七种来源 | Codex、Claude Code、DSH、WorkBuddy、ZCode、Kimi、Qoder 原生适配；没有有效起点的请求保留用量但不计实测速度 |
+| 八种来源 | Codex、Claude Code、DSH、WorkBuddy、ZCode、Kimi、Qoder、Gemini 原生适配。没有有效起点的请求保留用量但不计实测速度 |
 | 模式与指标 | 区分设置、回执、路由证据；输出速度与包含缓存输入的总吞吐量分别展示 |
 | 峰值与会话 | 实测并行峰值、主子会话树、生成/工具/空闲状态及陈旧状态处理 |
 | 持久历史 | AgentSpeedHistoryStore/Indexer：按日/来源/模型/模式汇总，文件签名及归属哈希去重、删除日志后保留贡献、CSV 导出 |
@@ -46,9 +46,9 @@ RealtimeDataView 复用主采样器，不另开读取线程。隐藏时每秒只
 ## 可复验检查
 
 - Core：CodexSpeedTests、AgentSpeedNativeTests、AgentSpeedGoldenTests、AgentSpeedHistoryTests 覆盖原生协议、独立参考样例、流式更新、并行/模式、只读 WAL、历史复用/替换/取消/损坏恢复及 CSV。
-- 桌面：`Scripts/Test-Desktop.ps1` 覆盖主窗口、设置、额度分析和速度四组。主窗口验证底部持续更新、隐藏时不生成图表/会话数据、暂停后切页仍生成一次完整快照、来源切换、趋势布局稳定、等大页切换、窄会话栏、最小尺寸速度可见和唯一分析窗口；速度组验证独立采样、估算校正、七来源、历史/导出、恢复和关停。
+- 桌面：`Scripts/Test-Desktop.ps1` 覆盖主窗口、设置、额度分析和速度四组。主窗口验证底部持续更新、隐藏时不生成图表/会话数据、暂停后切页仍生成一次完整快照、来源切换、趋势布局稳定、等大页切换、窄会话栏、最小尺寸速度可见和唯一分析窗口；速度组验证独立采样、估算校正、各来源、历史/导出、恢复和关停。
 - 运行器：`Scripts/Test-DesktopRunner.ps1 -IncludeProbeCli` 检查报告真实性、产物哈希、隔离、超时和 CLI 参数拒绝。
 - 发布：同一完整提交构建本机程序与 GitHub ZIP/EXE，验证内置版本、SHA-256 和 Notices。机器报告与截图放在忽略目录 `artifacts/`，不随源码提交。
 
-本项目现有 SQLite 依赖仍有构建告警 `SQLitePCLRaw.lib.e_sqlite3 2.1.11` / NU1903
-（[GHSA-2m69-gcr7-jv3q](https://github.com/advisories/GHSA-2m69-gcr7-jv3q)）；此次接入未隐藏告警或更换该依赖。
+接入测速时，`SQLitePCLRaw.lib.e_sqlite3 2.1.11` 曾触发 NU1903。
+`Microsoft.Data.Sqlite 10.0.16` 传递引入 `SQLitePCLRaw.lib.e_sqlite3 2.1.14`，实测 Windows x64 原生 SQLite 为 3.54.0。复查 [GHSA-2m69-gcr7-jv3q](https://github.com/advisories/GHSA-2m69-gcr7-jv3q) 时未再触发该告警。

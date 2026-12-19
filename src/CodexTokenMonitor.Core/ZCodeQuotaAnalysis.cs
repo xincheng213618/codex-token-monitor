@@ -31,7 +31,7 @@ internal sealed class ZCodeQuotaAnalysisSource : IQuotaCycleAnalysisSource
     /// <summary>Plan-scoped LimitId prefix used by the persisted balance history.</summary>
     public static string HistoryLimitPrefix(ZCodeQuotaPlan plan) => plan.SelectionKey + ":";
 
-    private static string HistoryLimitId(ZCodeQuotaPlan plan, ZCodeQuotaBalance balance) =>
+    internal static string HistoryLimitId(ZCodeQuotaPlan plan, ZCodeQuotaBalance balance) =>
         HistoryLimitPrefix(plan) + (balance.ModelId ?? balance.ModelName);
 
     private bool MatchesScope(CodexQuotaSnapshot point) =>
@@ -101,8 +101,7 @@ internal sealed class ZCodeQuotaAnalysisSource : IQuotaCycleAnalysisSource
         return result;
     }
 
-    /// <summary>Maps the selected plan's live balance onto the analysis period and window estimate.</summary>
-    public static ZCodeQuotaAnalysisDescription? DescribeCurrent(ZCodeQuotaSnapshot snapshot, ZCodeQuotaPlan plan)
+    internal static CodexQuotaCycle? CurrentPeriod(ZCodeQuotaSnapshot snapshot, ZCodeQuotaPlan plan)
     {
         var balance = plan.PrimaryBalance;
         if (balance?.UsedPercent is not { } usedPercent)
@@ -121,22 +120,25 @@ internal sealed class ZCodeQuotaAnalysisSource : IQuotaCycleAnalysisSource
             return null;
         }
 
+        return new(start, periodEnd, periodEnd, 0, usedPercent, BeijingClock.Now < periodEnd);
+    }
+
+    /// <summary>Maps the selected plan's live balance onto the analysis period and window estimate.</summary>
+    public static ZCodeQuotaAnalysisDescription? DescribeCurrent(ZCodeQuotaSnapshot snapshot, ZCodeQuotaPlan plan)
+    {
+        if (CurrentPeriod(snapshot, plan) is not { } period) return null;
+        var balance = plan.PrimaryBalance!;
+        var start = period.PeriodStart;
+        var periodEnd = period.PeriodEnd;
         var prefix = HistoryLimitPrefix(plan);
         var now = BeijingClock.Now;
         var historyPoints = ReadHistory(start, periodEnd)
             .Count(item => item.WeekUsedPercent is not null &&
                            (item.LimitId?.StartsWith(prefix, StringComparison.Ordinal) ?? false) &&
                            item.SnapshotLocal >= start && item.SnapshotLocal <= periodEnd);
-        var period = new CodexQuotaCycle(
-            start,
-            periodEnd,
-            ResetAt: periodEnd,
-            historyPoints,
-            MaxWeekUsedPercent: usedPercent,
-            IsCurrent: now < periodEnd);
         var estimate = new CodexQuotaWindowEstimate(
             Label: "ZCode 套餐",
-            UsedPercent: usedPercent,
+            UsedPercent: balance.UsedPercent!.Value,
             WindowMinutes: (int)(periodEnd - start).TotalMinutes,
             WindowStartLocal: start,
             WindowEndLocal: now < periodEnd ? now : periodEnd,
@@ -145,7 +147,7 @@ internal sealed class ZCodeQuotaAnalysisSource : IQuotaCycleAnalysisSource
             UsedGptCost: 0m,
             EstimatedGptLimit: null,
             EstimatedTokenLimit: balance.TotalUnits);
-        return new ZCodeQuotaAnalysisDescription(period, estimate);
+        return new ZCodeQuotaAnalysisDescription(period with { SnapshotCount = historyPoints }, estimate);
     }
 
     // ---- pipeline adaptation ----

@@ -131,9 +131,10 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
                 DashStyle = DashStyles.Dash
             };
             drawingContext.DrawLine(averagePen, new Point(plotRect.Left, averageY), new Point(plotRect.Right, averageY));
+            var labelTop = averageY - plotRect.Top >= 18 ? averageY - 17 : averageY + 2;
             DrawText(drawingContext, $"本期分段外推 {FormatMoney(average)}", 11,
                 new SolidColorBrush(Color.FromRgb(20, 125, 112)),
-                new Point(plotRect.Right - 4, averageY - 5), TextAlignment.Right);
+                new Point(plotRect.Right - 4, labelTop), TextAlignment.Right);
         }
 
         DrawModelRail(drawingContext, analysis.Bands, plotRect);
@@ -178,7 +179,7 @@ internal sealed class QuotaCycleAnalysisChart : FrameworkElement
 
         DrawText(drawingContext, "局部 100% 折算 ($)", 12,
             new SolidColorBrush(Color.FromRgb(23, 43, 58)),
-            new Point(8, 18));
+            new Point(8, 3));
         if (analysis.PostZeroUsage is { } tail)
         {
             var band = tail.ToDisplayBand(analysis.BandSizePercent);

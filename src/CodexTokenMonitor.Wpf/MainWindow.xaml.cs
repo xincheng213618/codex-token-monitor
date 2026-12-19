@@ -27,11 +27,15 @@ public partial class MainWindow : Window
     private BreakdownDisplay? breakdownDisplay;
     private readonly UsageQueryService usageQueryService = new();
     private readonly LatestRequestRunner<UsageRefreshRequest> usageRefreshRunner;
+    private readonly LatestRequestRunner<UsageSource> quotaRefreshRunner;
     private readonly object cycleRefreshSync = new();
     private UsageSource activeSource = UsageSource.Codex;
     private readonly UiEventSuppressor suppressUiEvents = new();
-    private bool isRefreshing;
-    private bool isQuotaRefreshing;
+    private bool isReadingUsage;
+    private bool isTransferring;
+    private bool isRefreshing => isReadingUsage || isTransferring;
+    private UsageSource? refreshingQuotaSource;
+    private bool isQuotaRefreshing => quotaRefreshRunner.IsRunning;
     private bool isClosed;
     private long quotaRefreshVersion;
     private Task cycleRefreshTask = Task.CompletedTask;
@@ -63,6 +67,9 @@ public partial class MainWindow : Window
         SourceTabs.SelectedIndex = 0;
         usageRefreshRunner = new LatestRequestRunner<UsageRefreshRequest>(
             (request, version, _) => runtime.Run("用量刷新", _ => RefreshUsageOnceAsync(request.CacheOnly, request.IsAutomaticRefresh, version)),
+            runtime.LifetimeToken);
+        quotaRefreshRunner = new LatestRequestRunner<UsageSource>(
+            (source, _, _) => runtime.Run("额度刷新", _ => RefreshQuotaOnceAsync(source)),
             runtime.LifetimeToken);
         backgroundCacheWarmer = new BackgroundCacheWarmer(
             CurrentSource,
@@ -433,8 +440,10 @@ public partial class MainWindow : Window
                 SetStatus($"正在读取 {module.Title}...");
             }
 
+            // Let the selected range take the I/O gate ahead of the optional header scan.
+            var refresh = RefreshUsageAsync();
             if (module is GeminiUsageModule) OpenGeminiQuotaPage();
-            await RefreshUsageAsync();
+            await refresh;
         });
     }
 
@@ -566,6 +575,7 @@ public partial class MainWindow : Window
         if (module.Mode == RangeMode.Cycle && module.SupportsCycle)
         {
             await RefreshCycleOptionsAsync(keepSelection: true);
+            if (isClosed || CurrentModule() != module || module.Mode != RangeMode.Cycle) return;
             if (CycleBox.Items.Count == 0)
             {
                 return;
@@ -606,6 +616,7 @@ public partial class MainWindow : Window
         if (module.Mode == RangeMode.Cycle && module.SupportsCycle)
         {
             await RefreshCycleOptionsAsync(keepSelection: false);
+            if (isClosed || CurrentModule() != module || module.Mode != RangeMode.Cycle) return;
             module.SelectedCycle = CycleBox.SelectedItem as CodexQuotaCycle;
             UpdateRangeControls();
             await RefreshUsageAsync();
@@ -645,6 +656,7 @@ public partial class MainWindow : Window
         if (mode == RangeMode.Cycle)
         {
             await RefreshCycleOptionsAsync(keepSelection: false);
+            if (isClosed || CurrentModule() != module || module.Mode != mode) return;
         }
 
         UpdateRangeControls();
@@ -719,8 +731,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshUsageOnceAsync(bool cacheOnly, bool isAutomaticRefresh, long requestVersion)
     {
-        // Do not queue timer refreshes behind a long historical scan and disable
-        // navigation. A manual refresh still cancels warmup; the next timer retries.
+        // Timer refreshes can skip a busy gate. User navigation always queues the latest range.
         if (isAutomaticRefresh && usageQueryGate.CurrentCount == 0)
         {
             return;
@@ -729,13 +740,13 @@ public partial class MainWindow : Window
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var resumeBackgroundCache = false;
         var module = CurrentModule();
-        isRefreshing = true;
+        isReadingUsage = true;
+        UpdateDataActions();
         _ = RefreshSettingsSummaryAsync();
 
         try
         {
-            SetBusy(true);
-            SetStatus(cacheOnly ? "正在读取缓存..." : "正在刷新...");
+            SetStatus(cacheOnly ? "正在读取缓存..." : $"正在后台刷新 {module.Title}...");
             var source = module.Source;
             var range = GetSelectedRange();
             var includeLiveToday = !cacheOnly && ShouldIncludeLiveToday(range);
@@ -852,15 +863,15 @@ public partial class MainWindow : Window
             if (usageRefreshRunner.IsCurrent(requestVersion) && !isClosed && CurrentSource() == module.Source)
             {
                 ShowUsageReadFailure(module, ex.Message, ex.Message);
-                System.Windows.MessageBox.Show(this, ex.Message, "Codex Token 额度监控器", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         finally
         {
-            isRefreshing = false;
+            isReadingUsage = false;
             if (!isClosed)
             {
-                SetBusy(false);
+                UpdateDataActions();
+                if (usageRefreshRunner.IsCurrent(requestVersion)) UpdateRangeControls();
             }
 
             if (resumeBackgroundCache && !isClosed)
@@ -899,28 +910,50 @@ public partial class MainWindow : Window
         return module.SupportsQuota || module is ZCodeUsageModule or DshUsageModule or ClaudeCodeUsageModule or GeminiUsageModule;
     }
 
-    private Task RefreshQuotaSummaryAsync() => runtime.Run("额度刷新", _ => CurrentModule() switch
+    private Task RefreshQuotaSummaryAsync()
     {
-        ZCodeUsageModule => RefreshZCodeQuotaCoreAsync(),
-        DshUsageModule => RefreshDshBalanceCoreAsync(),
-        ClaudeCodeUsageModule => RefreshClaudeActivityCoreAsync(),
-        GeminiUsageModule => RefreshGeminiActivityCoreAsync(),
-        _ => RefreshQuotaSummaryCoreAsync()
-    });
+        var module = CurrentModule();
+        if (refreshingQuotaSource != module.Source)
+            return quotaRefreshRunner.RequestAsync(module.Source);
+
+        // Gemini validates its account again before publishing the result.
+        return quotaRefreshRunner.Completion;
+    }
+
+    private async Task RefreshQuotaOnceAsync(UsageSource source)
+    {
+        var module = CurrentModule();
+        if (isClosed || module.Source != source) return;
+        // Only these two readers isolate account discovery as well as log paths.
+        // Other headers may start a real CLI or contact a signed-in account.
+        if (MonitorCachePaths.IsIsolated && module is not (ClaudeCodeUsageModule or GeminiUsageModule)) return;
+
+        refreshingQuotaSource = source;
+        try
+        {
+            await (module switch
+            {
+                ZCodeUsageModule zcode => RefreshZCodeQuotaCoreAsync(zcode),
+                DshUsageModule dsh => RefreshDshBalanceCoreAsync(dsh),
+                ClaudeCodeUsageModule claude => RefreshClaudeActivityCoreAsync(claude),
+                GeminiUsageModule gemini => ReadGeminiActivityAsync(gemini),
+                CodexUsageModule codex => RefreshQuotaSummaryCoreAsync(codex),
+                _ => Task.CompletedTask
+            });
+        }
+        finally
+        {
+            refreshingQuotaSource = null;
+        }
+    }
 
     /// <summary>
     /// Reads the DeepSeek account wallet behind the dsh login. The balance is
     /// account state rather than range state, so it refreshes with the page
     /// selection the same way the Codex and ZCode quota panels do.
     /// </summary>
-    private async Task RefreshDshBalanceCoreAsync()
+    private async Task RefreshDshBalanceCoreAsync(DshUsageModule dshModule)
     {
-        if (isQuotaRefreshing || CurrentModule() is not DshUsageModule dshModule)
-        {
-            return;
-        }
-
-        isQuotaRefreshing = true;
         try
         {
             var result = await Task.Run(
@@ -939,25 +972,15 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (!isClosed)
+            if (!isClosed && ReferenceEquals(CurrentModule(), dshModule))
             {
                 SetStatus($"DSH 余额刷新失败：{ex.Message}");
             }
         }
-        finally
-        {
-            isQuotaRefreshing = false;
-        }
     }
 
-    private async Task RefreshZCodeQuotaCoreAsync()
+    private async Task RefreshZCodeQuotaCoreAsync(ZCodeUsageModule zcodeModule)
     {
-        if (isQuotaRefreshing || CurrentModule() is not ZCodeUsageModule zcodeModule)
-        {
-            return;
-        }
-
-        isQuotaRefreshing = true;
         try
         {
             var result = await Task.Run(
@@ -983,6 +1006,7 @@ public partial class MainWindow : Window
                 zcodeModule.CurrentQuotaFailure = result.read.Failure;
                 zcodeModule.CurrentResetCredits = result.resetCredits;
                 ApplyZCodeQuotaSummary(zcodeModule);
+                UpdateTrendView();
                 if (zcodeModule.Mode == RangeMode.Cycle)
                 {
                     _ = RefreshCycleOptionsAsync(keepSelection: true);
@@ -996,26 +1020,16 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (!isClosed)
+            if (!isClosed && ReferenceEquals(CurrentModule(), zcodeModule))
             {
                 SetStatus($"ZCode 额度刷新失败：{ex.Message}");
             }
         }
-        finally
-        {
-            isQuotaRefreshing = false;
-        }
     }
 
-    private async Task RefreshQuotaSummaryCoreAsync()
+    private async Task RefreshQuotaSummaryCoreAsync(CodexUsageModule codexModule)
     {
-        if (isQuotaRefreshing || CurrentModule() is not CodexUsageModule codexModule)
-        {
-            return;
-        }
-
         var requestVersion = Volatile.Read(ref quotaRefreshVersion);
-        isQuotaRefreshing = true;
         _ = RefreshSettingsSummaryAsync();
         try
         {
@@ -1057,7 +1071,8 @@ public partial class MainWindow : Window
 
             if (quotaWarnings.Count > 0)
             {
-                SetStatus("额度缓存读取失败；保留上次额度，下次刷新将重试。");
+                if (ReferenceEquals(CurrentModule(), codexModule))
+                    SetStatus("额度缓存读取失败；保留上次额度，下次刷新将重试。");
                 return;
             }
 
@@ -1080,6 +1095,7 @@ public partial class MainWindow : Window
             {
                 ApplyQuotaSummary(codexModule, codexModule.CurrentQuotaEstimate);
                 ApplyQuotaToCurrentBreakdown(codexModule, codexModule.CurrentQuotaEstimate);
+                UpdateTrendView();
                 if (CurrentModule().Mode == RangeMode.Cycle)
                 {
                     await RefreshCycleOptionsAsync(keepSelection: true);
@@ -1098,17 +1114,17 @@ public partial class MainWindow : Window
             // Only report the error while this refresh request is still the
             // active one, so a late failure from an obsolete request cannot
             // overwrite a newer status message.
-            if (!isClosed && requestVersion == Volatile.Read(ref quotaRefreshVersion))
+            if (!isClosed && ReferenceEquals(CurrentModule(), codexModule) && requestVersion == Volatile.Read(ref quotaRefreshVersion))
             {
                 SetStatus($"额度刷新失败：{ex.Message}");
             }
         }
         finally
         {
-            isQuotaRefreshing = false;
             if (!isClosed && requestVersion != Volatile.Read(ref quotaRefreshVersion))
             {
-                _ = RefreshQuotaSummaryAsync();
+                // Imports invalidate the in-flight read even if the source did not change.
+                _ = quotaRefreshRunner.RequestAsync(CurrentSource());
             }
         }
     }
@@ -1174,7 +1190,7 @@ public partial class MainWindow : Window
     private UsageQueryResult StoreQuotaDisplay(CodexUsageModule module, SelectedRange range,
         UsageQueryResult result, CodexQuotaEstimate? quota)
     {
-        var snapshots = MergeQuotaSnapshot(result.QuotaSnapshots, range, quota);
+        var snapshots = QuotaTimelineSnapshots.MergeForDisplay(result.QuotaSnapshots, range, quota);
         var updatedResult = result with { Quota = quota, QuotaSnapshots = snapshots };
         module.CurrentQuotaSnapshots = snapshots;
         module.StoreDisplay(range, updatedResult);
@@ -1927,6 +1943,7 @@ public partial class MainWindow : Window
         zcodeModule.SelectedPlan = new ZCodePlanSelection(plan.UserPlanId, plan.PlanId);
         ZCodePlanSelectionStore.Save(zcodeModule.SelectedPlan);
         ApplyZCodeQuotaSummary(zcodeModule);
+        UpdateTrendView();
         if (zcodeModule.Mode == RangeMode.Cycle)
         {
             await RefreshCycleOptionsAsync(keepSelection: false);
@@ -2071,7 +2088,7 @@ public partial class MainWindow : Window
         using var mirrorScope = suppressUiEvents.Begin();
         RangeModeBox.SelectedIndex = ModeToIndex(module.Mode);
         DayTimeZonePanel.Visibility = module.Mode == RangeMode.Day ? Visibility.Visible : Visibility.Collapsed;
-        DayTimeZoneBox.IsEnabled = !isRefreshing && module.CustomStartLocal is null;
+        DayTimeZoneBox.IsEnabled = !isTransferring && module.CustomStartLocal is null;
 
         DatePicker.SelectedDate = module.PickerValue.Date;
 
@@ -2121,6 +2138,8 @@ public partial class MainWindow : Window
         UpdateRefreshDayButtonState();
         UpdateAutoRefreshState();
         UpdateCopySummaryState();
+        // Cycle changes during a reset or toolbar navigation suppress selection events.
+        if (TrendViewTabs.SelectedIndex == 1) UpdateTrendView(refresh: false);
     }
 
     private void UpdateCycleOptions(bool keepSelection)
@@ -2338,7 +2357,7 @@ public partial class MainWindow : Window
         var customStart = module.CustomStartLocal;
         var isCurrentDay = module.Mode == RangeMode.Day && module.PickerValue.Date == RangeNow(module).Date;
         var enabled = isCurrentDay || customStart is not null;
-        StartNowButton.IsEnabled = enabled && !isRefreshing;
+        StartNowButton.IsEnabled = enabled && !isTransferring;
         StartNowButton.Content = customStart is null ? "从当前算" : "重设起点";
         StartNowButton.SetResourceReference(BackgroundProperty, customStart is null ? "SubtleBrush" : "AccentBrush");
         StartNowButton.SetResourceReference(ForegroundProperty, customStart is null ? "TextBrush" : "SurfaceBrush");
@@ -2355,7 +2374,7 @@ public partial class MainWindow : Window
         var show = CurrentModule().Mode == RangeMode.Week && CurrentModule().CustomStartLocal is null;
         WeekEndPicker.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         WeekPickerButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        WeekPickerButton.IsEnabled = show && !isRefreshing;
+        WeekPickerButton.IsEnabled = show && !isTransferring;
     }
 
     private void UpdateRefreshDayButtonState()
@@ -2365,10 +2384,19 @@ public partial class MainWindow : Window
         RefreshDayButton.IsEnabled = show && !isRefreshing;
     }
 
+    private void UpdateDataActions()
+    {
+        displayViewModel.SetBusy(isRefreshing);
+        DataTransferButton.IsEnabled = !isRefreshing;
+        UpdateRefreshDayButtonState();
+    }
+
+    // Only an explicit import/export owns the navigation controls. A read can
+    // be superseded by another selection while the previous query is pending.
     private void SetBusy(bool busy)
     {
-        displayViewModel.SetBusy(busy);
-        isRefreshing = busy;
+        isTransferring = busy;
+        UpdateDataActions();
         RangeModeBox.IsEnabled = !busy;
         DayTimeZoneBox.IsEnabled = !busy && CurrentModule().CustomStartLocal is null;
         DatePicker.IsEnabled = !busy;
@@ -2378,12 +2406,10 @@ public partial class MainWindow : Window
         NextButton.IsEnabled = !busy;
         CurrentButton.IsEnabled = !busy;
         SourceTabs.IsEnabled = !busy;
-        DataTransferButton.IsEnabled = !busy;
         if (busy)
         {
             StartNowButton.IsEnabled = false;
             WeekPickerButton.IsEnabled = false;
-            RefreshDayButton.IsEnabled = false;
         }
         else
         {
@@ -2402,7 +2428,7 @@ public partial class MainWindow : Window
 
     private void UpdateAutoRefreshState()
     {
-        AutoRefreshBox.IsEnabled = ShouldIncludeLiveToday(GetSelectedRange()) && !isRefreshing;
+        AutoRefreshBox.IsEnabled = ShouldIncludeLiveToday(GetSelectedRange()) && !isTransferring;
     }
 
     private void SetTimelineVisible(bool visible)
@@ -2429,6 +2455,7 @@ public partial class MainWindow : Window
         {
             Timeline.ClearData();
         }
+        UpdateTrendView();
     }
 
     private void SetStatus(string text)
@@ -2595,96 +2622,6 @@ public partial class MainWindow : Window
         }
 
         return freshFirst.SnapshotLocal >= freshSecond.SnapshotLocal ? freshFirst : freshSecond;
-    }
-
-    private static IReadOnlyList<CodexQuotaSnapshot> FilterQuotaSnapshotsForQuota(
-        IEnumerable<CodexQuotaSnapshot> snapshots,
-        CodexQuotaEstimate? quota)
-    {
-        var filtered = snapshots
-            .Where(CodexUsageReader.IsGeneralCodexQuotaSnapshot)
-            .OrderBy(item => item.SnapshotLocal)
-            .ToList();
-
-        return CodexQuotaCycleReader.MarkTransientResetOutliers(
-            RemoveShadowedZeroQuotaSnapshots(filtered));
-    }
-
-    private static IReadOnlyList<CodexQuotaSnapshot> RemoveShadowedZeroQuotaSnapshots(IReadOnlyList<CodexQuotaSnapshot> snapshots)
-    {
-        if (snapshots.Count == 0)
-        {
-            return snapshots;
-        }
-
-        var usefulSnapshots = snapshots.Where(HasNonZeroQuotaUsage).ToList();
-        if (usefulSnapshots.Count == 0)
-        {
-            return snapshots;
-        }
-
-        return snapshots
-            .Where(snapshot =>
-                !IsZeroQuotaSnapshot(snapshot) ||
-                !usefulSnapshots.Any(useful =>
-                    Math.Abs((useful.SnapshotLocal - snapshot.SnapshotLocal).TotalMinutes) <= 10 &&
-                    QuotaWindowsOverlap(snapshot, useful)))
-            .ToList();
-    }
-
-    private static bool IsZeroQuotaSnapshot(CodexQuotaSnapshot snapshot)
-    {
-        return snapshot.FiveHourUsedPercent == 0m && snapshot.WeekUsedPercent == 0m;
-    }
-
-    private static bool HasNonZeroQuotaUsage(CodexQuotaSnapshot snapshot)
-    {
-        return (snapshot.FiveHourUsedPercent ?? 0m) > 0m ||
-               (snapshot.WeekUsedPercent ?? 0m) > 0m;
-    }
-
-    private static bool QuotaWindowsOverlap(CodexQuotaSnapshot first, CodexQuotaSnapshot second)
-    {
-        return SameQuotaReset(first.FiveHourResetAtLocal, second.FiveHourResetAtLocal) ||
-               SameQuotaReset(first.WeekResetAtLocal, second.WeekResetAtLocal);
-    }
-
-    private static bool SameQuotaReset(DateTimeOffset? first, DateTimeOffset? second)
-    {
-        if (first is null || second is null)
-        {
-            return false;
-        }
-
-        return Math.Abs((first.Value - second.Value).TotalMinutes) <= 10;
-    }
-
-    private static IReadOnlyList<CodexQuotaSnapshot> MergeQuotaSnapshot(
-        IReadOnlyList<CodexQuotaSnapshot> snapshots,
-        SelectedRange range,
-        CodexQuotaEstimate? quota)
-    {
-        var filtered = FilterQuotaSnapshotsForQuota(snapshots, quota);
-        if (quota is null || quota.SnapshotLocal < range.Start || quota.SnapshotLocal >= range.End)
-        {
-            return filtered;
-        }
-
-        var merged = filtered
-            .Append(new CodexQuotaSnapshot(
-                quota.SnapshotLocal,
-                quota.LimitId,
-                quota.LimitName,
-                quota.FiveHour?.UsedPercent,
-                quota.FiveHour?.ResetAtLocal,
-                quota.Week?.UsedPercent,
-                quota.Week?.ResetAtLocal));
-
-        return FilterQuotaSnapshotsForQuota(merged, quota)
-            .GroupBy(item => $"{item.SnapshotLocal:O}|{item.LimitId ?? ""}", StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.OrderByDescending(item => item.WeekUsedPercent ?? -1m).First())
-            .OrderBy(item => item.SnapshotLocal)
-            .ToList();
     }
 
     private static TimeSpan? GetTimelineInterval(RangeMode mode)

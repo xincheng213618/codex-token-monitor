@@ -11,14 +11,8 @@ public partial class MainWindow
     /// readings, else from the block inferred from request times; every share
     /// and spend figure is measured over that same window.
     /// </summary>
-    private async Task RefreshClaudeActivityCoreAsync()
+    private async Task RefreshClaudeActivityCoreAsync(ClaudeCodeUsageModule claudeModule)
     {
-        if (isQuotaRefreshing || CurrentModule() is not ClaudeCodeUsageModule claudeModule)
-        {
-            return;
-        }
-
-        isQuotaRefreshing = true;
         try
         {
             var (snapshot, readings, quotaFailure) = await Task.Run(
@@ -50,14 +44,10 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (!isClosed)
+            if (!isClosed && ReferenceEquals(CurrentModule(), claudeModule))
             {
                 SetStatus($"Claude Code 额度刷新失败：{ex.Message}");
             }
-        }
-        finally
-        {
-            isQuotaRefreshing = false;
         }
     }
 

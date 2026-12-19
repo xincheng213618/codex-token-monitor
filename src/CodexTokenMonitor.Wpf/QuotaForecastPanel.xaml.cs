@@ -7,10 +7,7 @@ namespace CodexTokenMonitor;
 
 public partial class QuotaForecastPanel : UserControl
 {
-    private static readonly TimeSpan[] Lookbacks =
-    {
-        TimeSpan.FromMinutes(15), TimeSpan.FromHours(1), TimeSpan.FromHours(3), TimeSpan.MaxValue
-    };
+    private static readonly TimeSpan[] Lookbacks = QuotaForecastCalculator.Lookbacks;
     private static readonly string[] LookbackLabels = { "最近 15 分钟", "最近 1 小时", "最近 3 小时", "本周期" };
     private readonly DispatcherTimer ageTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private QuotaCycleAnalysisResult? analysis;
@@ -19,7 +16,7 @@ public partial class QuotaForecastPanel : UserControl
     private bool ready;
     private bool changingSelection;
     private bool changingLookback;
-    private int preferredLookbackIndex = 1;
+    private int preferredLookbackIndex = QuotaForecastCalculator.DefaultLookbackIndex;
     private string? lookbackNotice;
 
     public QuotaForecastPanel()

@@ -57,6 +57,21 @@ public sealed class ZCodeQuotaAnalysisTests
             ReasoningOutputTokens: 0, TotalTokens: total, Key: key, ModelId: modelId);
 
     [Fact]
+    public void MainTrendTracksOnlyTheHeadlineBalanceWithinTheSelectedPlan()
+    {
+        using var isolated = new IsolatedCache();
+        var snapshot = Snapshot(PlanStart.AddHours(2), Balance("Other", "model-plus", 100, 100),
+            Balance("Current", "model", 100, 20));
+        ZCodeQuotaAnalysisSource.RecordSnapshot(snapshot);
+
+        var plan = snapshot.DefaultPlan;
+        var period = ZCodeQuotaAnalysisSource.CurrentPeriod(snapshot, plan)!;
+        var scope = ZCodeQuotaAnalysisSource.HistoryLimitId(plan, plan.PrimaryBalance!);
+        var data = new QuotaTrendQuery(UsageSource.ZCode, period, scope).Read(snapshot.SnapshotLocal, default);
+        Assert.Equal(20m, Assert.Single(data.Timeline).UsedPercent);
+    }
+
+    [Fact]
     public void RecordSnapshot_RoundTripsPointsPerBucketAndDedupesSameInstant()
     {
         using var isolated = new IsolatedCache();

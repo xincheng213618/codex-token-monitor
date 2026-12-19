@@ -365,9 +365,17 @@ internal static class QuotaCycleAnalysisCalculator
     internal static IReadOnlyList<QuotaCycleTimelinePoint> BuildTimeline(
         IReadOnlyList<QuotaCycleAnalysisSample> orderedSamples,
         DateTimeOffset asOfLocal,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        BuildObservationTimeline(orderedSamples.Where(sample => sample.Usage is not null)
+            .Select(sample => new QuotaCycleTimelinePoint(sample.TimestampLocal, sample.UsedPercent)),
+            asOfLocal, cancellationToken);
+
+    internal static IReadOnlyList<QuotaCycleTimelinePoint> BuildObservationTimeline(
+        IEnumerable<QuotaCycleTimelinePoint> orderedSamples,
+        DateTimeOffset asOfLocal,
+        CancellationToken cancellationToken)
     {
-        var timeline = new List<QuotaCycleTimelinePoint>(orderedSamples.Count);
+        var timeline = new List<QuotaCycleTimelinePoint>();
         decimal? acceptedUsed = null;
         foreach (var sample in orderedSamples)
         {
@@ -376,11 +384,6 @@ internal static class QuotaCycleAnalysisCalculator
             {
                 break;
             }
-            if (sample.Usage is null)
-            {
-                continue;
-            }
-
             // Use exactly the same clamp and movement threshold as BuildIntervals.
             // Regressions and unchanged quota retain their real timestamps as a
             // plateau, including trailing samples that have no completed band.
@@ -390,7 +393,7 @@ internal static class QuotaCycleAnalysisCalculator
                 acceptedUsed = currentUsed;
             }
 
-            var point = new QuotaCycleTimelinePoint(sample.TimestampLocal, acceptedUsed.Value);
+            var point = sample.UsedPercent == acceptedUsed.Value ? sample : sample with { UsedPercent = acceptedUsed.Value };
             if (timeline.Count > 0 && timeline[^1].TimestampLocal == sample.TimestampLocal)
             {
                 // Multiple observations at one instant have no elapsed duration.

@@ -10,7 +10,7 @@ namespace CodexTokenMonitor;
 /// T3 Code Antigravity ACP transcripts (~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/...),
 /// and Gemini CLI session logs (~/.gemini/tmp/&lt;hash&gt;/chats/session-*.json[l]).
 /// </summary>
-internal sealed class GeminiUsageReader : IUsageSourceReader
+internal sealed class GeminiUsageReader() : DailyUsageEventReader(UsageSource.Gemini, CacheFolder)
 {
     internal const string CacheFolder = "GeminiTokenMonitor";
 
@@ -23,9 +23,9 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
     private static readonly ConcurrentDictionary<string, CachedTranscriptEvents> FileEventsCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public UsageSource Source => UsageSource.Gemini;
-    public string Title => UsageSourceRegistry.For(Source).Title;
-    public bool SupportsQuota => false;
+    protected override UsageEventScanResult ScanEvents(DateTimeOffset start, DateTimeOffset end,
+        CancellationToken cancellationToken, Action<int, int>? fileProgress) =>
+        ReadEvents(start, end, cancellationToken, fileProgress);
 
     internal static void ClearMemoryCaches()
     {
@@ -33,40 +33,18 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
         GeminiActivityReader.ResetCaches();
     }
 
-    public bool ClearCache()
+    public override bool ClearCache()
     {
         ClearMemoryCaches();
-        return UsageCacheStore.Delete(CacheFolder);
+        return base.ClearCache();
     }
 
-    public bool RefreshCachedDay(DateOnly date, CancellationToken cancellationToken = default)
+    public override bool RefreshCachedDay(DateOnly date, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         GeminiActivityReader.ResetHistoryMemo();
-        var deleted = UsageCacheStore.DeleteDay(CacheFolder, date);
-        var start = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, CodexUsageReader.BeijingOffset);
-        var now = DateTimeOffset.UtcNow.ToOffset(CodexUsageReader.BeijingOffset);
-        _ = ReadDetailRows(start, start.AddDays(1) < now ? start.AddDays(1) : now, true, cancellationToken);
-        return deleted;
+        return base.RefreshCachedDay(date, cancellationToken);
     }
-
-    public IReadOnlyList<DateTimeOffset> GetIncompleteHistoricalDays(
-        DateTimeOffset startInclusive,
-        DateTimeOffset endInclusive,
-        CancellationToken cancellationToken = default) =>
-        UsageCacheStore.GetIncompleteDays(CacheFolder, startInclusive, endInclusive, cancellationToken);
-
-    public TokenUsageSummary ReadCachedRange(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        CancellationToken cancellationToken = default) =>
-        UsageCacheStore.Load(CacheFolder).ReadRange(startLocal, endLocal, cancellationToken);
-
-    public IReadOnlyList<TokenUsageBucket> ReadCachedDetailRows(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        CancellationToken cancellationToken = default) =>
-        UsageCacheStore.Load(CacheFolder).ReadDetailRows(startLocal, endLocal, cancellationToken);
 
     internal CodexRhythmTokens ReadRhythmTokens(
         CodexUsageRhythm rhythm, TimeSpan reportingOffset, CancellationToken token) =>
@@ -79,7 +57,7 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
         var end = cutoff.ToOffset(CodexUsageReader.BeijingOffset);
         if (start >= end) return null;
 
-        for (var day = StartOfDay(start); day < end; day = day.AddDays(1))
+        for (var day = BeijingClock.StartOfDay(start); day < end; day = day.AddDays(1))
         {
             var dayEnd = day.AddDays(1) < end ? day.AddDays(1) : end;
             _ = ReadDetailRows(day, dayEnd, includeLiveToday: true, cancellationToken: token);
@@ -87,97 +65,6 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
 
         return UsageCacheStore.Load(CacheFolder).ReadRhythmTokenTotal(start, end, token);
     }
-
-    public TokenUsageSummary ReadRange(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        bool includeLiveToday,
-        CancellationToken cancellationToken = default)
-    {
-        var rows = ReadDetailRows(startLocal, endLocal, includeLiveToday, cancellationToken);
-        var summary = UsageSummaryBuilder.FromRows(startLocal, endLocal, rows);
-        foreach (var day in rows.GroupBy(row => StartOfDay(row.StartLocal)))
-        {
-            var bucket = new TokenUsageBucket { StartLocal = day.Key };
-            foreach (var row in day) bucket.MergeFrom(row);
-            summary.DailyBuckets.Add(bucket);
-        }
-        return summary;
-    }
-
-    public DailyUsageSnapshot ReadDay(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        bool includeLiveToday,
-        CancellationToken cancellationToken = default)
-    {
-        var rows = includeLiveToday
-            ? ReadDetailRows(startLocal, endLocal, true, cancellationToken)
-            : ReadCachedDetailRows(startLocal, endLocal, cancellationToken);
-        return new(UsageSummaryBuilder.FromRows(startLocal, endLocal, rows), rows);
-    }
-
-    public IReadOnlyList<TokenUsageBucket> ReadDetailRows(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        bool includeLiveToday,
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (startLocal >= endLocal) return Array.Empty<TokenUsageBucket>();
-        startLocal = startLocal.ToOffset(CodexUsageReader.BeijingOffset);
-        endLocal = endLocal.ToOffset(CodexUsageReader.BeijingOffset);
-        var today = StartOfDay(DateTimeOffset.UtcNow);
-        var cache = UsageCacheStore.Load(CacheFolder);
-        var pending = new List<DateTimeOffset>();
-        var events = new List<TokenUsageEvent>();
-        for (var day = StartOfDay(startLocal); day < endLocal; day = day.AddDays(1))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var date = DateOnly.FromDateTime(day.DateTime);
-            var cached = cache.GetDetailEvents(date, cancellationToken);
-            if (day >= today && !includeLiveToday ||
-                day < today && cache.TryGetRecord(date, out var record) && record.IsComplete &&
-                record.IsValid && record.Events == cached.Count)
-            {
-                events.AddRange(cached);
-            }
-            else
-            {
-                pending.Add(day);
-            }
-        }
-
-        if (pending.Count > 0)
-        {
-            var scanEnd = pending[^1] < today ? pending[^1].AddDays(1) : endLocal;
-            var scan = ReadEvents(pending[0], scanEnd, cancellationToken);
-            var byDay = scan.Events.GroupBy(item => StartOfDay(item.Timestamp))
-                .ToDictionary(group => group.Key, group => group.ToList());
-            foreach (var day in pending)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var date = DateOnly.FromDateTime(day.DateTime);
-                byDay.TryGetValue(day, out var found);
-                var merged = UsageEventMerger.Merge(cache.GetDetailEvents(date, cancellationToken)
-                    .Concat(found ?? Enumerable.Empty<TokenUsageEvent>()));
-                var bucket = new TokenUsageBucket { StartLocal = day };
-                foreach (var item in merged) bucket.Add(item);
-                var through = (day.AddDays(1) < scanEnd ? day.AddDays(1) : scanEnd).AddTicks(-1);
-                cache.Put(bucket, day < today && scan.IsComplete, through, merged,
-                    replaceDetailEvents: true, cancellationToken: cancellationToken);
-                events.AddRange(merged);
-            }
-        }
-
-        return ToRows(events.Where(item => item.Timestamp >= startLocal && item.Timestamp < endLocal));
-    }
-
-    public IReadOnlyList<TokenUsageBucket> ReadTransientDetailRows(
-        DateTimeOffset startLocal,
-        DateTimeOffset endLocal,
-        CancellationToken cancellationToken = default) =>
-        ToRows(ReadEvents(startLocal, endLocal, cancellationToken).Events);
 
     internal static (IReadOnlyList<TokenUsageBucket> Rows, bool IsComplete) ReadTransientDetailRowsWithStatus(
         DateTimeOffset startLocal,
@@ -188,21 +75,6 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
         var scan = ReadEvents(startLocal, endLocal, cancellationToken, homeOverride: homeOverride);
         return (ToRows(scan.Events), scan.IsComplete);
     }
-
-    public void WarmHistoricalDay(DateTimeOffset dayStart, CancellationToken cancellationToken = default) =>
-        WarmHistoricalDays(new[] { dayStart }, cancellationToken);
-
-    public void WarmHistoricalDays(
-        IEnumerable<DateTimeOffset> daysLocal,
-        CancellationToken cancellationToken = default,
-        Action<DateTimeOffset>? dayCompleted = null,
-        Action<int, int>? fileProgress = null) =>
-        HistoricalUsageBatchWarmer.WarmDays(
-            CacheFolder,
-            daysLocal,
-            (start, end, token) => ReadEvents(start, end, token, fileProgress),
-            cancellationToken,
-            dayCompleted);
 
     internal static string GetGeminiHome(string? homeOverride = null)
     {
@@ -853,18 +725,4 @@ internal sealed class GeminiUsageReader : IUsageSourceReader
             return true;
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out number) && number >= 0;
     }
-
-    private static DateTimeOffset StartOfDay(DateTimeOffset value)
-    {
-        value = value.ToOffset(CodexUsageReader.BeijingOffset);
-        return new(value.Year, value.Month, value.Day, 0, 0, 0, CodexUsageReader.BeijingOffset);
-    }
-
-    private static IReadOnlyList<TokenUsageBucket> ToRows(IEnumerable<TokenUsageEvent> events) =>
-        UsageEventMerger.Merge(events).Select(item =>
-        {
-            var bucket = new TokenUsageBucket { StartLocal = item.Timestamp };
-            bucket.Add(item);
-            return bucket;
-        }).ToList();
 }

@@ -48,6 +48,36 @@ public sealed class UsageSourceCapabilitiesTests
     }
 
     [Theory]
+    [InlineData((int)UsageSource.Kimi, KimiUsageReader.CacheFolder)]
+    [InlineData((int)UsageSource.Qoder, QoderUsageReader.CacheFolder)]
+    [InlineData((int)UsageSource.Gemini, GeminiUsageReader.CacheFolder)]
+    public void HistoryScan_PreservesSummaryWithoutDetailsAndRetriesWhenLogsReturn(int sourceValue, string cacheFolder)
+    {
+        var source = (UsageSource)sourceValue;
+        using var isolated = new IsolatedSource(cacheFolder);
+        var reader = UsageSourceRegistry.For(source).Queries;
+        var cache = UsageCacheStore.Load(cacheFolder);
+        var date = DateOnly.FromDateTime(Day.Date);
+        var summaryOnly = new TokenUsageBucket { StartLocal = Day };
+        summaryOnly.Add(new TokenUsageEvent(Day.AddHours(8), 40, 10, 2, 0, 42, "summary-only"));
+        cache.Put(summaryOnly, detailEvents: []);
+
+        // No original log. Keep the stored counters, without inventing a detail row
+        // or treating the day as complete. A genuinely empty adjacent day can close.
+        Assert.Empty(reader.ReadDetailRows(Day, Day.AddDays(2), includeLiveToday: false));
+        Assert.True(cache.TryGet(date, out var retained));
+        Assert.Equal(42, retained.TotalTokens);
+        Assert.Equal(Day, Assert.Single(reader.GetIncompleteHistoricalDays(Day, Day.AddDays(1))));
+
+        WriteSourceLog(source, isolated.LogRoot);
+        var result = reader.ReadRange(Day.ToUniversalTime(), Day.AddDays(1).ToUniversalTime(), includeLiveToday: false);
+        Assert.Equal(970, result.TotalTokens);
+        Assert.Equal(Day, Assert.Single(result.DailyBuckets).StartLocal);
+        Assert.Equal(970, Assert.Single(cache.GetDetailEvents(date)).TotalTokens);
+        Assert.Empty(reader.GetIncompleteHistoricalDays(Day, Day));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void UsageService_AcceptsQueryWithoutMaintenanceCapability(bool cacheOnly)

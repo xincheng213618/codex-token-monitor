@@ -321,6 +321,9 @@ public sealed class GeminiModuleTests : IDisposable
             Assert.Equal(70, Assert.Single(GeminiQuotaCycleHistory.Read(now)).MaxUsedPercent);
             var firstCycle = Assert.Single(await firstHistory);
             Assert.Equal(40, firstCycle.MaxUsedPercent);
+            var query = new QuotaTrendQuery(UsageSource.Gemini, firstCycle.ToCodexCycle(), "first-account");
+            Assert.Equal(40m, Assert.Single(query.Read(now, default).Timeline).UsedPercent);
+            Assert.Equal("second-account", GeminiQuotaStorage.CurrentAccountId);
             Assert.Null(firstCycle.Tokens);
             Assert.Null(firstCycle.FullReferenceUsd);
         }

@@ -19,7 +19,7 @@ internal sealed class QuotaSnapshotLookup
             .ToDictionary(
                 group => group.Key,
                 group => group
-                    .OrderByDescending(HasQuotaUsage)
+                    .OrderByDescending(QuotaTimelineSnapshots.HasUsage)
                     .ThenBy(item => item.IsAnomaly)
                     .First());
     }
@@ -158,9 +158,9 @@ internal sealed class QuotaSnapshotLookup
             return candidateDistance < currentDistance;
         }
 
-        if (HasQuotaUsage(candidate) != HasQuotaUsage(current))
+        if (QuotaTimelineSnapshots.HasUsage(candidate) != QuotaTimelineSnapshots.HasUsage(current))
         {
-            return HasQuotaUsage(candidate);
+            return QuotaTimelineSnapshots.HasUsage(candidate);
         }
 
         return candidate.SnapshotLocal <= anchor && current.SnapshotLocal > anchor;
@@ -180,7 +180,7 @@ internal sealed class QuotaSnapshotLookup
             return beforeUsed ?? afterUsed;
         }
 
-        if (!SameReset(resetSelector(before), resetSelector(after)) || afterUsed.Value + 1m < beforeUsed.Value)
+        if (!QuotaTimelineSnapshots.SameReset(resetSelector(before), resetSelector(after)) || afterUsed.Value + 1m < beforeUsed.Value)
         {
             return null;
         }
@@ -197,21 +197,10 @@ internal sealed class QuotaSnapshotLookup
 
     private static DateTimeOffset? SelectReset(DateTimeOffset? before, DateTimeOffset? after)
     {
-        return SameReset(before, after) ? after ?? before : null;
-    }
-
-    private static bool SameReset(DateTimeOffset? first, DateTimeOffset? second)
-    {
-        return first is not null && second is not null &&
-               Math.Abs((first.Value - second.Value).TotalMinutes) <= 10;
+        return QuotaTimelineSnapshots.SameReset(before, after) ? after ?? before : null;
     }
 
     private static decimal Clamp(decimal value) => Math.Max(0m, Math.Min(100m, value));
-
-    private static bool HasQuotaUsage(CodexQuotaSnapshot snapshot)
-    {
-        return (snapshot.FiveHourUsedPercent ?? 0m) > 0m || (snapshot.WeekUsedPercent ?? 0m) > 0m;
-    }
 
     private static int LowerBound(IReadOnlyList<CodexQuotaSnapshot> source, DateTimeOffset value)
     {

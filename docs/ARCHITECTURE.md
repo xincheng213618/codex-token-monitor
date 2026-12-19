@@ -11,10 +11,11 @@ CodexTokenMonitor.slnx
 ├─ src/
 │  ├─ CodexTokenMonitor.Core/        # 无 UI 的核心逻辑（net10.0）
 │  │   ├─ 日志读取：CodexUsageReader、ClaudeUsageReader、ZCodeUsageReader、
-│  │   │            WorkBuddyUsageReader、LiveFileTailReader
+│  │   │            WorkBuddyUsageReader、DshUsageReader、LiveFileTailReader
+│  │   │            KimiUsageReader、QoderUsageReader、GeminiUsageReader（共用 DailyUsageEventReader）
 │  │   ├─ 额度读取：CodexAppServerQuotaReader、CodexCliLocator
 │  │   ├─ 额度分析：CodexQuotaCycle、QuotaEstimateCalculator、QuotaPace、
-│  │   │            QuotaSnapshotLookup、QuotaFreshness、QuotaCostCurveCalculator
+│  │   │            QuotaTimelineSnapshots、QuotaSnapshotLookup、QuotaFreshness、QuotaCostCurveCalculator
 │  │   ├─ 查询运行：UsageQueryService、QuotaCycleAnalysisQueryService、
 │  │   │            MonitorRuntime、AnalysisQuerySession
 │  │   ├─ 来源注册：UsageSourceRegistry（来源顺序、标题、价格组、延迟 Reader 工厂）
@@ -35,7 +36,9 @@ CodexTokenMonitor.slnx
 │      ├─ PriceSettingsWindow、PricePresetEditorWindow
 │      ├─ ResetOpportunityWindow、SubscriptionPlanWindow
 │      └─ Themes/MonitorTheme.xaml、CostCardControl
-└─ tests/CodexTokenMonitor.Core.Tests/   # xUnit 核心回归测试
+└─ tests/
+   ├─ CodexTokenMonitor.Core.Tests/     # xUnit 核心回归测试
+   └─ CodexTokenMonitor.Wpf.Probes/    # 独立进程桌面回归
 ```
 
 依赖关系：`Wpf → Core`。主界面和设置窗口均使用 WPF，已移除旧 WinForms 窗体的直接编译引用及 `UseWindowsForms`。
@@ -46,15 +49,17 @@ CodexTokenMonitor.slnx
 
 ## 2. 数据源与读取
 
-### 2.1 七种来源
+### 2.1 八种来源
 
-`UsageSource` 枚举：`Codex`、`ClaudeCode`、`ZCode`、`WorkBuddy`、`Dsh`、`Kimi`、`Qoder`。`UsageSourceRegistry` 统一来源元数据及延迟工厂。每种来源由 `IUsageSourceReader` 包装，它组合 `IUsageCacheQuery`、`IUsageQuery`、`IUsageCacheMaintenance`；查询服务不再持有清理/预热方法，后台维护显式取得维护能力。`UsageSourceReaders.For(source)` 保留按来源取单例的入口，Registry 的窄接口视图指向同一个 Reader。
+`UsageSource` 枚举：`Codex`、`ClaudeCode`、`ZCode`、`WorkBuddy`、`Dsh`、`Kimi`、`Qoder`、`Gemini`。`UsageSourceRegistry` 统一来源元数据及延迟工厂。每种来源由 `IUsageSourceReader` 包装，它组合 `IUsageCacheQuery`、`IUsageQuery`、`IUsageCacheMaintenance`；查询服务不再持有清理/预热方法，后台维护显式取得维护能力。`UsageSourceReaders.For(source)` 保留按来源取单例的入口，Registry 的窄接口视图指向同一个 Reader。
+
+Kimi、Qoder 和 Gemini 由 `DailyUsageEventReader` 统一处理范围查询、缓存命中与按日回补。各来源实现 `ScanEvents`，负责文件发现、事件解析及扫描完整性。Gemini 另行处理账号、节奏统计和内存缓存失效。
 
 速度分析使用独立的 `AgentSpeedMonitor` / `AgentSpeedHub`，按原生日志读取请求起止及用量，交给 `AgentSpeedEngine` 做来源隔离的响应更新、归属去重、区间加权、在途估算和会话层次计算，不占主统计 `SharedIoGate`。`FileSystemWatcher` 将创建、修改、删除、重命名事件放入有界队列，由采样线程增量维护文件目录；一秒轮询仅读取候选日志的新增内容，正常监听时每五分钟校验一次完整目录。根目录迟到、监听不可用时只对该根做五秒发现兜底；监听错误或事件队列溢出触发补扫，跨日重建目录。目录移动只重查对应子树，保留 DSH 最高代次选择及 Qoder 跨段状态。`ZstdJsonlTailReader` 只提交完整压缩帧，保留跨帧 UTF-8 与半行。ZCode 用 `AgentSqliteReadOnly` 读取原库，缺失 SHM 的离线 WAL 在私有临时副本中重建。
 
 `AgentSpeedHistoryIndexer` 复用同一批解析器，`AgentSpeedHistoryStore` 将文件签名、请求归属哈希和每日/来源/模型/模式汇总保存到独立 SQLite。原生请求行只在索引事务的 TEMP 表中聚合，不持久化对话或逐请求行；变化文件在同一来源事务内释放、重新分配归属。文件删除不删除已有贡献，部分写入保留旧贡献或索引新文件的完整前缀，取消回滚当前来源事务。CSV 导出当前汇总，来源峰值独立保存，不将不同来源的历史峰值相加。
 
-主窗口顶部去掉品牌图标，只保留左侧七来源切换和右侧工具入口的一行布局，速度分析入口与数据管理同排，缓存状态位于底部。`UsageDetailsPanel` 是整体 Grid，上方 `UsageTrendPanel` 独立承载用量趋势。分隔条下方为同一白色 `DetailsCard`，在原“用量明细”标题行放置“用量明细 / 实时数据”页签，替代重复标题与卡片外的页签行；切换仅作用于该标题行下的原列表区域，两个页面占据同一 Rect，不移动趋势、分隔条或模块位置。`DetailsCard` 保留自然的 12,10 内边距，里面两个页面及 Tab 内容的 `Padding` / `Margin` 为 0，不增加独立框。
+主窗口顶部去掉品牌图标，只保留左侧来源切换和右侧工具入口的一行布局，速度分析入口与数据管理同排，缓存状态位于底部。`UsageDetailsPanel` 是整体 Grid，上方 `UsageTrendPanel` 独立承载用量趋势。分隔条下方为同一白色 `DetailsCard`，在原“用量明细”标题行放置“用量明细 / 实时数据”页签，替代重复标题与卡片外的页签行；切换仅作用于该标题行下的原列表区域，两个页面占据同一 Rect，不移动趋势、分隔条或模块位置。`DetailsCard` 保留自然的 12,10 内边距，里面两个页面及 Tab 内容的 `Padding` / `Margin` 为 0，不增加独立框。
 
 `MainWindow.Speed` 管理主状态栏采样和单一 `speedWindow`。`AgentSpeedStatusMonitor` 持续为左下角提供当前来源的实时并行输出速度，遵守自动刷新开关和来源变化，不依赖明细页签选择。`AgentSpeedSnapshotOptions` 区分轻量速度、页面详情与峰值计算；隐藏实时页时跳过 300 点曲线、会话树、模型表和详情统计，仅每 30 秒为持久历史请求一次峰值。`RealtimeDataView` 不另开读盘线程；选中实时数据页才请求完整快照并 `Apply`，即使自动刷新暂停也在切入时更新一次。页面/来源变化递增版本并取消旧任务，不将轻量快照送入详情页，不发布迟到的旧页面结果。主窗口关闭取消并排空采样任务。
 
@@ -64,7 +69,7 @@ CodexTokenMonitor.slnx
 
 测速来源与指标切换采用版本号抑制过期发布，表格复用行对象以保持选择和滚动。计算方法、范围及证据见 [Agent Speed 验收](AGENT-SPEED-ADOPTION.md)。
 
-只有 Codex 支持额度（`SupportsQuota == true`）。
+`SupportsQuota` 标识 Codex 额度估算能力。Claude Code、Gemini、ZCode 和 DSH 的额度或余额面板由各自的页面模块管理。
 
 ### 2.2 Codex 日志读取（CodexUsageReader）
 
@@ -110,9 +115,10 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
         （Day=原始明细 / Week、Cycle=固定间隔桶 / Month=每日桶）
 ```
 
-- **SQLite 缓存**（`UsageCacheStore`）：按“日”为单位，存每日汇总（`CachedDayRecord`）和明细事件（`CachedUsageEvent`）；`IsComplete` 标记完整日，且明细事件数量必须覆盖汇总事件数，否则会整日重扫并替换明细。五个来源的文件扫描会同步传播完整性状态；普通文件异常或 DSH 截断 zstd 尾帧产生的可读前缀不会被永久标记为 complete，后续读取仍会补扫。读取缓存记录时会校验并归一化非负计数、缓存读取/创建输入上限、派生字段和长上下文/峰时子计数；发现损坏记录会拒绝缓存命中并回到补扫路径。新增缓存创建列时会把旧日标记为 incomplete，让后台从仍保留的源日志重建。整日范围的缓存快速读取同样要求 `IsComplete` 且明细覆盖汇总，遇到不完整日会从已落盘明细重建，避免缓存汇总绕过完整性状态。历史日查询直接读缓存，今天（未完整日）叠加实时读取。用量与额度快照的缓存命中读取和可取消扫描都接受生命周期令牌；写入事务在提交前检查取消并回滚当前日，不会留下半写入缓存。事件、额度快照和导入稳定键在批量写入时复用参数化命令，减少历史预热与数据包导入的短生命周期分配。
+- **SQLite 缓存**（`UsageCacheStore`）：按“日”为单位，存每日汇总（`CachedDayRecord`）和明细事件（`CachedUsageEvent`）；`IsComplete` 标记完整日，且明细事件数量必须覆盖汇总事件数，否则会整日重扫并替换明细。文件扫描会同步传播完整性状态。普通文件异常或 DSH 截断 zstd 尾帧产生的可读前缀不会被永久标记为 complete，后续读取仍会补扫。读取缓存记录时会校验并归一化非负计数、缓存读取/创建输入上限、派生字段和长上下文/峰时子计数；发现损坏记录会拒绝缓存命中并回到补扫路径。新增缓存创建列时会把旧日标记为 incomplete，让后台从仍保留的源日志重建。整日范围的缓存快速读取同样要求 `IsComplete` 且明细覆盖汇总，遇到不完整日会从已落盘明细重建，避免缓存汇总绕过完整性状态。完整历史日直接读缓存，今天（未完整日）按请求叠加实时读取。用量与额度快照的缓存命中读取和可取消扫描都接受生命周期令牌；写入事务在提交前检查取消并回滚当前日，不会留下半写入缓存。事件、额度快照和导入稳定键在批量写入时复用参数化命令，减少历史预热与数据包导入的短生命周期分配。
+- Kimi、Qoder、Gemini 的前台查询和 `HistoricalUsageBatchWarmer` 都通过 `UsageCacheStore.MergeScannedDay` 合并已有明细与扫描结果。如果某天只剩汇总且合并后仍无明细，保留汇总并继续标为待补。查询不会凭空生成明细。手动清除或刷新日缓存仍按原流程先清理再读取。
 - **时间边界**：所有来源读取器的实时汇总/明细入口先将输入范围转换为北京时间（UTC+8），再进行自然日切分、缓存命中和结果元数据填充；缓存层的范围查询使用同一规则，避免跨午夜输入造成漏日或多日。
-- **显示缓存**：WPF 的 `UsageSourceModule` 内维护容量 8 的 LRU 显示缓存（`DisplayCacheKey = 起止时间 + 模式 + 自定义起点`），快速来回切换历史窗口。每个窗口创建独立的五来源页面状态；模块仅复制来源元数据，不持有 Reader，Core 注册表也不再依赖页面工厂。
+- **显示缓存**：WPF 的 `UsageSourceModule` 内维护容量 8 的 LRU 显示缓存（`DisplayCacheKey = 起止时间 + 模式 + 自定义起点`），快速来回切换历史窗口。每个窗口为每个来源创建独立的页面状态；模块仅复制来源元数据，不持有 Reader，Core 注册表也不再依赖页面工厂。
 - **Coding Time**：`UsageBreakdownBuilder.EstimateCodingTime` 把相邻事件间隔 ≤10 分钟的视为同一活跃会话，累加会话时长。
 - **后台预热**：`BackgroundCacheWarmer` 每 120 秒检查一次，按 7 天一批从 2026-01-01 回填 Codex 用量、quota 快照、quota 时间线三类缓存；状态通过 `CacheWarmStatus` 暴露给“缓存详情”窗口，可暂停/恢复。未完成日期预检先统一到北京时间，实时读取、时间线物化都绑定同一取消令牌，并在 SQLite 事务提交前检查；每个任务结束后还会回查持久化 incomplete 状态，只有真正完成的日期才计入 UI 进度，若本轮仍有待补扫项则明确显示待重试数量。
 - **I/O 闸门**：后台预热与前台刷新共用闸门，避免同时扫描同一批文件。
@@ -137,6 +143,7 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
 ## 5. 额度历史、周期识别与估算
 
 - **额度快照**：每次读取到的 5h/7d 百分比、重置时间、limitId 作为 `CodexQuotaSnapshot` 存入快照缓存（SQLite + `quota-history-v2.jsonl`）；写入和读取会丢弃清洗后没有任何可用窗口的快照，旧缓存即使错误标记为完成也会在完整性预检时触发补扫；额度日志暂时不可读时，扫描状态也会阻止历史日冻结为 complete。`QuotaSnapshotLookup` 把一条排序后的额度时间线复用到明细表所有行（按行时间锚点就近取快照）。事件行按事件时间匹配；周/周期的 10 分钟聚合行按自身桶宽匹配和预取，避免把下一段的快照显示到当前行。历史 JSONL 的内部读取缓存使用只读值类型保存快照和窗口，避免长期运行时为每条记录分配多个对象。
+- `QuotaTimelineSnapshots.FilterAndMark` 统一明细展示和历史插值的快照过滤。当 5 小时和周用量同时为零、前后 10 分钟内有非零读数且任一对应重置时间相差不超过 10 分钟时，过滤该零点。明细保留异常标记，插值排除异常点。
 - **异常快照剔除**：`CodexQuotaCycleReader.MarkTransientResetOutliers` 检测“短暂重置段”（≤5 个快照或 ≤3 分钟的孤立 reset run，且其周用量峰值 ≤5%）并标记 `IsAnomaly`，周期与曲线计算会忽略它们。
 - **7d 周期识别**（`CodexQuotaCycleReader.ReadWeeklyCycles`）：把快照按周 reset 时间聚类成周期；`StartsNewQuotaCycle` 判断新周期开始的信号：用量硬性回落到 ≤2%（且之前 ≥10%）、reset 时间前移、或 reset 变化且用量明显回落。周期起点用 `resetAt - 7d` 锚定；周期边界按额度窗口身份缓存 2 分钟，当前周期范围仍在界面查询时实时截断到现在。
 - 周期对象只保留周期边界、reset、快照数量和最大周用量百分比，不把几十万条历史快照继续挂在 UI 模块和周期缓存上；需要逐条快照的曲线/明细路径仍从 SQLite/历史源按范围读取。
@@ -175,7 +182,7 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
 ## 8. UI 结构（MainWindow）
 
 ```text
-├─ 单行顶栏：七来源 Tab｜数据管理 / 速度分析 / 设置 / 检查更新
+├─ 单行顶栏：来源 Tab｜数据管理 / 速度分析 / 设置 / 检查更新
 ├─ 按来源显示额度或余额面板
 ├─ 范围选择条：模式（天/周/月/周期）｜<｜日期 或 周期下拉｜选7天｜>｜今天｜从当前算｜刷新日
 ├─ 汇总卡：TOTAL TOKENS + 按价格预设横向排列的费用卡（Codex/ZCode/WorkBuddy 首张为"实际模型 · 标准 API 等价"，非 Codex 来源按各自价格组计价）
@@ -196,10 +203,10 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
 - 查询结果的全量 `DetailRows` 只在当前查询期间供时间轴使用；模块的上次显示结果和周期 LRU 缓存只保留汇总/分桶，避免长期持有大范围事件明细。
 - `UsageTimelineBuilder` 在送入 WPF 图表前按分钟/10 分钟/小时预聚合事件，图表控件不再长期保存全量明细行。
 - `UsageSummaryBuilder` 从已有分桶重建区间汇总时使用 `MergeFrom`，会保留长上下文与 DeepSeek 峰时子计数，不把聚合桶误当成单条事件。
-- 自动刷新开关控制前台定时刷新；所有结束于当前时刻的范围（天/周/月/当前周期/自定义起点）都会叠加当天实时日志，历史范围不重扫用量但 Codex 顶部实时额度仍独立刷新，后台预热独立运行并只回填历史日。
+- 自动刷新开关控制前台定时刷新；所有结束于当前时刻的范围（天/周/月/当前周期/自定义起点）都会叠加当天实时日志，完整历史日可复用缓存，Codex 顶部实时额度仍独立刷新，后台预热独立运行并只回填历史日。
 - 当前天/周/月范围会保存“跟随当前时间”标记；跨过午夜后自动滚动到新的当天/周/月，用户主动选择的历史范围不会被自动改写。
 - 时间轴“总 Token/缓存输入”柱状图 + “累计总 Token”右轴折线，`TimelineRow` 高度可拖拽调节。
-- 历史查询发现每日汇总与事件明细数量不一致时，所有来源读取器（Codex / Claude / ZCode / WorkBuddy / DSH）都会从当天起补扫并合并已有明细；本次返回结果与回填后的缓存同步重建，避免首轮刷新仍显示旧汇总。缓存层统一将时间边界归一到北京时间，避免不同 `DateTimeOffset` 偏移导致自然日错配。
+- 历史查询发现每日汇总与事件明细数量不一致时，允许扫描的查询会从当天起补扫并合并已有明细；本次返回结果与回填后的缓存同步重建，避免首轮刷新仍显示旧汇总。缓存层统一将时间边界归一到北京时间，避免不同 `DateTimeOffset` 偏移导致自然日错配。
 - `Themes/MonitorTheme.xaml` 统一窗口底色、文字、强调色、按钮、输入框和表格样式；重置机会和套餐设置已使用原生 WPF 窗口并绑定主窗口 owner。
 - `CostCardControl.xaml/.xaml.cs` 封装费用卡片展示，调用方仍负责费用计算和格式化。
 - `MainWindow.DataTransfer.cs` 收纳导入导出、拖放和当前明细 CSV 构建；它是主窗口的 partial，仍共享其状态，属于分文件整理。CSV 由 WPF 层组装展示分桶、费用和额度列，Core 层 `CsvWriter` 负责统一处理逗号、引号和换行转义。
@@ -214,11 +221,11 @@ DSH 页的账号余额面板（`DshBalanceReader`）读的是 DeepSeek 平台账
 - 主窗口额度刷新也在后台读取缓存额度和实时额度，并复用用量 I/O 闸门；缓存快照/估算读取、app-server 的标准输入/输出等待和额度明细扫描接收同一个生命周期令牌，窗口关闭后会结束临时额度进程并丢弃尚未回到 UI 的结果。
 - 主界面“额度估算”打开 `QuotaEstimateWindow`，加载当前 5h / 7d 额度与历史汇总。点击“打开额度曲线”后创建 `QuotaCostCurveWindow` 并计算曲线。历史表的“分析所选周期”打开 `QuotaCycleAnalysisWindow`，并复用已加载的周期及其上一周期。
 - `LastDisplayStore` 使用防抖写（`SemaphoreSlim` 写闸门 + 版本号，取消过期保存），关停调用 `FlushAsync`。存储 await 不捕获 UI 上下文，取得写锁后读取最新待保存状态，避免同步兼容入口死锁或较旧保存覆盖较新状态；保持 v5 内容格式。
-- `LatestRequestRunner` 串行执行主窗口用量刷新，只保留最新等待请求；查询带版本，过期请求的结果被丢弃。协调器在成功、异常及取消后恢复空闲，生命周期取消后不再接收新请求。回调在请求方的同步上下文开始执行。
+- 用量和额度各用一个 `LatestRequestRunner`，各自串行处理请求。用量刷新按版本丢弃过期结果。额度刷新复用同来源正在执行的读取，跨来源只保留最后一个等待请求，执行前再确认页面。Gemini 换号和 Codex 导入可触发同来源重读。关闭窗口时两个队列都随运行时取消并等待结束。
 
 ## 10. 测试
 
-`tests/CodexTokenMonitor.Core.Tests`（xUnit，`dotnet test -c Release`）覆盖：
+[桌面回归](DESKTOP-REGRESSION.md)覆盖真实 WPF 窗口、切页与关停。`tests/CodexTokenMonitor.Core.Tests` 使用 xUnit，运行 `dotnet test -c Release` 可验证以下功能。
 
 - 各来源读取器与增量读取（`LiveFileTailReaderTests`、`UsageSourceModuleTests`、`DshUsageReaderTests`：zstd 多帧样例、稳定 key 去重、时间过滤、截断尾帧容错）
 - app-server 额度响应解析（`CodexAppServerQuotaReaderTests`）、CLI 发现（`CodexCliLocatorTests`）

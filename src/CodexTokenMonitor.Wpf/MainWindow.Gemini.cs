@@ -14,26 +14,24 @@ public partial class MainWindow
     private bool geminiCliInstalling;
     private string? geminiQuotaHookProblem;
     private (string AccountId, string? Status)? geminiLastQuotaAttempt;
-    private Task? geminiActivityRefresh;
     private bool geminiQuotaPageOpened;
     private string? geminiQuotaReadAccountId;
     private Task? geminiQuotaRead;
+    private Task<(string? AccountId, string? Email)>? geminiSessionRead;
 
-    private Task RefreshGeminiActivityCoreAsync()
-    {
-        if (CurrentModule() is not GeminiUsageModule module) return Task.CompletedTask;
-        var accountId = RefreshGeminiQuotaAccount(module);
-        if (geminiActivityRefresh is { IsCompleted: false } pending) return pending;
-        if (isQuotaRefreshing) return Task.CompletedTask;
-        return geminiActivityRefresh = ReadGeminiActivityAsync(module, accountId);
-    }
+    // The CLI and the local header start together. Share one in-flight lookup
+    // so they don't contend for the credential store's non-blocking mutex.
+    private Task<(string? AccountId, string? Email)> ReadGeminiSessionAsync() =>
+        geminiSessionRead is { IsCompleted: false } pending ? pending :
+            geminiSessionRead = Task.Run(GeminiAccountService.Instance.ReadQuotaSession, runtime.LifetimeToken);
 
-    private async Task ReadGeminiActivityAsync(GeminiUsageModule geminiModule, string? accountId)
+    private async Task ReadGeminiActivityAsync(GeminiUsageModule geminiModule)
     {
-        var range = GetSelectedRange();
+        var accountId = await RefreshGeminiQuotaAccountAsync(geminiModule);
+        if (isClosed || CurrentModule() != geminiModule) return;
+        var rangeChanged = false;
         var shouldRefreshRhythm = geminiMessageHistory is null ||
             DateTimeOffset.UtcNow - geminiMessageHistory.UpdatedAt >= TimeSpan.FromSeconds(15);
-        isQuotaRefreshing = true;
         using var quotaScope = GeminiQuotaStorage.UseAccount(accountId);
         try
         {
@@ -47,12 +45,21 @@ public partial class MainWindow
 
             GeminiActivitySnapshot snapshot;
             IReadOnlyList<ClaudeQuotaReading> readings;
+            IReadOnlyList<CodexQuotaCycle> initialCycles;
+            // Compare the controls, since the end of a live range advances during a read.
+            (RangeMode, DateTime, DateTimeOffset?, CodexQuotaCycle?, TimeSpan) Selection() =>
+                (geminiModule.Mode, geminiModule.PickerValue, geminiModule.CustomStartLocal,
+                    geminiModule.SelectedCycle, dayTimeZone.Offset);
             CodexMessageHistory? updatedRhythm = null;
             await usageQueryGate.WaitAsync(runtime.LifetimeToken);
+            var selection = Selection();
             try
             {
-                if (isClosed) return;
-                (snapshot, readings, updatedRhythm) = await Task.Run(() =>
+                if (isClosed || !ReferenceEquals(CurrentModule(), geminiModule) || accountId != geminiQuotaAccountId)
+                    return;
+                var range = GetSelectedRange();
+                var needCycles = geminiModule.QuotaCycles.Count == 0;
+                (snapshot, readings, updatedRhythm, initialCycles) = await Task.Run(() =>
                 {
                     var loadedReadings = GeminiQuotaReadingStore.Load();
                     var currentSnapshot = GeminiActivityReader.ReadCurrent(
@@ -69,7 +76,9 @@ public partial class MainWindow
                         catch (Exception ex) when (ex is not OperationCanceledException) { }
                     }
 
-                    return (currentSnapshot, loadedReadings, rhythm);
+                    var cycles = needCycles && currentSnapshot.WeekWindow?.ReportedUsedPercent is not null
+                        ? ReadInitialGeminiCycles(loadedReadings) : [];
+                    return (currentSnapshot, loadedReadings, rhythm, cycles);
                 }, runtime.LifetimeToken);
             }
             finally
@@ -84,11 +93,15 @@ public partial class MainWindow
 
             if (!isClosed && CurrentModule() is GeminiUsageModule current && ReferenceEquals(current, geminiModule))
             {
-                if (accountId != RefreshGeminiQuotaAccount(geminiModule)) return;
+                if (accountId != await RefreshGeminiQuotaAccountAsync(geminiModule) ||
+                    isClosed || CurrentModule() != geminiModule) return;
+                rangeChanged = selection != Selection();
+                if (rangeChanged) return;
                 geminiModule.CurrentActivity = snapshot;
                 geminiModule.QuotaReadings = readings;
                 ApplyGeminiActivitySummary(geminiModule);
-                AdvanceGeminiCycle(geminiModule, snapshot.WeekWindow);
+                AdvanceGeminiCycle(geminiModule, snapshot.WeekWindow, initialCycles);
+                UpdateTrendView();
             }
         }
         catch (OperationCanceledException) when (runtime.IsStopping || isClosed)
@@ -96,17 +109,17 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (!isClosed)
+            if (!isClosed && ReferenceEquals(CurrentModule(), geminiModule) && accountId == geminiQuotaAccountId)
             {
                 SetStatus($"Gemini 额度刷新失败：{ex.Message}");
             }
         }
         finally
         {
-            isQuotaRefreshing = false;
-            if (!isClosed && !runtime.IsStopping && ReferenceEquals(CurrentModule(), geminiModule) && accountId != geminiQuotaAccountId)
+            if (!isClosed && !runtime.IsStopping && ReferenceEquals(CurrentModule(), geminiModule) &&
+                (rangeChanged || accountId != geminiQuotaAccountId))
             {
-                _ = Dispatcher.InvokeAsync(() => RefreshQuotaSummaryAsync());
+                _ = quotaRefreshRunner.RequestAsync(UsageSource.Gemini);
             }
         }
     }
@@ -114,11 +127,8 @@ public partial class MainWindow
     private async Task WatchGeminiQuotaTurnsAsync(CancellationToken cancellationToken)
     {
         var startedAt = DateTimeOffset.UtcNow;
-        var installed = await Task.Run(() =>
-        {
-            GeminiAccountService.Instance.ReadQuotaSession();
-            return GeminiQuotaHookInstaller.EnsureInstalled();
-        }, cancellationToken);
+        await ReadGeminiSessionAsync();
+        var installed = await Task.Run(() => GeminiQuotaHookInstaller.EnsureInstalled(), cancellationToken);
 
         if (installed is GeminiQuotaHookInstallStatus.Isolated or GeminiQuotaHookInstallStatus.Unavailable) return;
         if (installed is not (GeminiQuotaHookInstallStatus.Installed or GeminiQuotaHookInstallStatus.Unchanged))
@@ -144,40 +154,49 @@ public partial class MainWindow
         _ = RefreshQuotaSummaryAsync();
     }
 
-    private Task RequestGeminiQuotaAsync(CancellationToken cancellationToken, GeminiQuotaTurnCompletion? turn = null)
+    private async Task RequestGeminiQuotaAsync(CancellationToken cancellationToken, GeminiQuotaTurnCompletion? turn = null)
     {
         if (isClosed || (turn is not null && AutoRefreshBox.IsChecked != true))
-            return Task.CompletedTask;
+            return;
 
-        var session = GeminiAccountService.Instance.ReadQuotaSession();
+        var session = await ReadGeminiSessionAsync();
+        if (isClosed || (turn is null && CurrentModule() is not GeminiUsageModule)) return;
         var module = CurrentModule() as GeminiUsageModule;
         if (module is not null) ApplyGeminiQuotaSession(module, session);
         if (session.AccountId is not { } accountId || session.Email is not { } email)
         {
-            if (module is not null) SetGeminiCliInstallRequired(GeminiCliQuotaReader.FindExecutable() is null);
-            return module is null ? Task.CompletedTask : RefreshQuotaSummaryAsync();
+            if (module is null) return;
+            var missing = await Task.Run(() => GeminiCliQuotaReader.FindExecutable() is null, cancellationToken);
+            if (isClosed || CurrentModule() != module || session.AccountId != geminiQuotaAccountId) return;
+            SetGeminiCliInstallRequired(missing);
+            await RefreshQuotaSummaryAsync();
+            return;
         }
 
         if (geminiQuotaReadAccountId == accountId && geminiQuotaRead is { IsCompleted: false } pending)
-            return pending;
+        {
+            await pending;
+            return;
+        }
 
         geminiQuotaReadAccountId = accountId;
-        return geminiQuotaRead = ReadGeminiQuotaOnceAsync(accountId, email, turn, cancellationToken);
+        geminiQuotaRead = ReadGeminiQuotaOnceAsync(accountId, email, turn, cancellationToken);
+        await geminiQuotaRead;
     }
 
     private async Task ReadGeminiQuotaOnceAsync(string accountId, string email, GeminiQuotaTurnCompletion? turn,
         CancellationToken cancellationToken)
     {
-        var accounts = GeminiAccountService.Instance;
         string? status;
         await GeminiAccountService.QuotaSessionGate.WaitAsync(cancellationToken);
         try
         {
-            if (isClosed || (turn is not null && AutoRefreshBox.IsChecked != true) ||
-                accounts.ReadQuotaSession().AccountId != accountId) return;
+            if ((await ReadGeminiSessionAsync()).AccountId != accountId || isClosed ||
+                (turn is not null && AutoRefreshBox.IsChecked != true)) return;
 
             using var scope = GeminiQuotaStorage.UseAccount(accountId);
-            if (turn is not null && GeminiQuotaStorage.GetSharedStatuslineStart() is { } start && turn.StartedUtc < start)
+            if (turn is not null && await Task.Run(GeminiQuotaStorage.GetSharedStatuslineStart, cancellationToken) is { } start &&
+                turn.StartedUtc < start)
                 return;
 
             if (geminiQuotaAccountId == accountId && CurrentModule() is GeminiUsageModule module)
@@ -186,8 +205,9 @@ public partial class MainWindow
                 ApplyGeminiActivitySummary(module);
             }
 
-            var result = await GeminiCliQuotaReader.ReadAsync(cancellationToken);
-            if (accounts.ReadQuotaSession().AccountId != accountId) return;
+            // ReadAsync locates and starts agy.exe before its first asynchronous wait.
+            var result = await Task.Run(() => GeminiCliQuotaReader.ReadAsync(cancellationToken), cancellationToken);
+            if ((await ReadGeminiSessionAsync()).AccountId != accountId || isClosed) return;
 
             SetGeminiCliInstallRequired(result.Status == GeminiCliQuotaReadStatus.NotInstalled);
             if (result.AccountEmail is { } reported && !string.Equals(reported, email, StringComparison.OrdinalIgnoreCase))
@@ -211,12 +231,15 @@ public partial class MainWindow
         geminiLastQuotaAttempt = (accountId, status);
         if (geminiQuotaAccountId == accountId) geminiQuotaStatus = status;
         if (isClosed || CurrentModule() is not GeminiUsageModule) return;
-        if (geminiActivityRefresh is { IsCompleted: false } pending) await pending;
+        if (refreshingQuotaSource == UsageSource.Gemini) await quotaRefreshRunner.Completion;
         if (!isClosed && CurrentModule() is GeminiUsageModule) await RefreshQuotaSummaryAsync();
     }
 
-    private string? RefreshGeminiQuotaAccount(GeminiUsageModule module) =>
-        ApplyGeminiQuotaSession(module, GeminiAccountService.Instance.ReadQuotaSession());
+    private async Task<string?> RefreshGeminiQuotaAccountAsync(GeminiUsageModule module)
+    {
+        var session = await ReadGeminiSessionAsync();
+        return isClosed || CurrentModule() != module ? null : ApplyGeminiQuotaSession(module, session);
+    }
 
     private void SetGeminiCliInstallRequired(bool required)
     {
@@ -293,7 +316,7 @@ public partial class MainWindow
             module.Mode = RangeMode.Day;
             MoveToCurrentPeriod(module);
             UpdateRangeControls();
-            _ = RefreshUsageAsync(isAutomaticRefresh: true);
+            _ = RefreshUsageAsync();
         }
         else
         {
@@ -301,6 +324,7 @@ public partial class MainWindow
         }
 
         ApplyGeminiActivitySummary(module);
+        if (ReferenceEquals(module, CurrentModule())) UpdateTrendView();
         return accountId;
     }
 
@@ -468,10 +492,14 @@ public partial class MainWindow
         await RunUiActionAsync(RefreshQuotaSummaryAsync);
     }
 
-    private async void GeminiQuotaButton_Click(object sender, RoutedEventArgs e)
+    private async void GeminiQuotaButton_Click(object sender, RoutedEventArgs e) =>
+        await RunUiActionAsync(OpenGeminiQuotaDialogAsync);
+
+    private async Task OpenGeminiQuotaDialogAsync()
     {
         if (CurrentModule() is not GeminiUsageModule module) return;
-        RefreshGeminiQuotaAccount(module);
+        await RefreshGeminiQuotaAccountAsync(module);
+        if (isClosed || CurrentModule() != module) return;
         var dialog = new GeminiQuotaWindow(
             () => module.CurrentActivity,
             () => module.QuotaReadings,
@@ -486,12 +514,10 @@ public partial class MainWindow
             QueryQuotaOnAccountChange = () => RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken))
         };
         if (dialog.ShowDialog() != true || dialog.OpenCycle is not { } selected || isClosed) return;
-        await RunUiActionAsync(async () =>
-        {
-            if (RefreshGeminiQuotaAccount(module) != dialog.OpenCycleAccountId) return;
-            SelectGeminiCycle(module, dialog.Cycles, selected);
-            await RefreshUsageAsync();
-        });
+        if (await RefreshGeminiQuotaAccountAsync(module) != dialog.OpenCycleAccountId ||
+            isClosed || CurrentModule() != module) return;
+        SelectGeminiCycle(module, dialog.Cycles, selected);
+        await RefreshUsageAsync();
     }
 
     private void SelectGeminiCycle(
@@ -508,17 +534,24 @@ public partial class MainWindow
         UpdateRangeControls();
     }
 
-    private void AdvanceGeminiCycle(GeminiUsageModule module, GeminiQuotaWindowUsage? window)
+    private static IReadOnlyList<CodexQuotaCycle> ReadInitialGeminiCycles(IReadOnlyList<ClaudeQuotaReading> readings)
+    {
+        var now = BeijingClock.Now;
+        var observations = GeminiQuotaCycleHistory.ReadWeekObservations(now);
+        if (observations.Count == 0) return [];
+        return GeminiQuotaCycleHistory.Build(now, observations, readings, [], complete: true)
+            .Select(c => c.ToCodexCycle()).ToArray();
+    }
+
+    private void AdvanceGeminiCycle(GeminiUsageModule module, GeminiQuotaWindowUsage? window,
+        IReadOnlyList<CodexQuotaCycle> initialCycles)
     {
         if (window is null || window.ReportedUsedPercent is null) return;
         var reset = GeminiQuotaCycleHistory.NormalizeReset(window.ResetLocal);
         if (module.QuotaCycles.Count == 0)
         {
-            var observations = GeminiQuotaCycleHistory.ReadWeekObservations(BeijingClock.Now);
-            if (observations.Count == 0) return;
-            var built = GeminiQuotaCycleHistory.Build(BeijingClock.Now, observations, module.QuotaReadings, [], complete: true);
-            if (built.Count == 0) return;
-            module.QuotaCycles = built.Select(c => c.ToCodexCycle()).ToArray();
+            if (initialCycles.Count == 0) return;
+            module.QuotaCycles = initialCycles;
             module.SelectedCycle = module.QuotaCycles.FirstOrDefault(c => c.IsCurrent) ?? module.QuotaCycles[0];
             SyncRangeModeItems(module);
             return;

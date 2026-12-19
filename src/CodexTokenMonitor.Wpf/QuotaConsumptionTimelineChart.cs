@@ -19,10 +19,12 @@ namespace CodexTokenMonitor;
 
 internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
 {
-    private const double PlotLeft = 66;
-    private const double PlotRight = 24;
-    private const double PlotTop = 38;
-    private const double PlotBottom = 66;
+    // The main window supplies its own one-line title, forecast and time zone.
+    public bool Compact { get; set; }
+    private double PlotLeft => Compact ? 54 : 66;
+    private double PlotRight => Compact ? 14 : 24;
+    private double PlotTop => Compact ? 12 : 38;
+    private double PlotBottom => Compact ? 28 : 66;
     private static readonly Brush TextBrush = FrozenBrush(23, 43, 58);
     private static readonly Brush MutedBrush = FrozenBrush(100, 118, 135);
     private static readonly Brush AccentBrush = FrozenBrush(20, 125, 112);
@@ -141,7 +143,7 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
         base.OnRender(drawingContext);
         drawingContext.DrawRectangle(Brushes.White, null, new Rect(RenderSize));
         plotArea = Rect.Empty;
-        if (RenderSize.Width < PlotLeft + PlotRight + 90 || RenderSize.Height < PlotTop + PlotBottom + 50)
+        if (RenderSize.Width < PlotLeft + PlotRight + 90 || RenderSize.Height < PlotTop + PlotBottom + (Compact ? 22 : 50))
             return;
 
         if (!TryGetRange(out rangeStart, out rangeEnd))
@@ -212,7 +214,7 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
         }
         drawingContext.Pop();
         if (hasForecastInView) DrawForecastLabels(drawingContext, forecast!);
-        if (samples.Length == 1)
+        if (!Compact && samples.Length == 1)
             DrawText(drawingContext, "仅有 1 个观察点", 11, MutedBrush, new Point(plotArea.Right, 12), TextAlignment.Right);
     }
 
@@ -269,11 +271,6 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
                 new Point(MapTime(start), MapUsed(100m - forecast.RemainingAt(start))),
                 new Point(MapTime(end), MapUsed(100m - forecast.RemainingAt(end))));
         }
-        if (forecast.ExhaustionLocal is { } exhausted && exhausted >= rangeStart && exhausted <= rangeEnd)
-        {
-            drawingContext.DrawEllipse(Brushes.White, new Pen(ForecastBrush, 1.8),
-                new Point(MapTime(exhausted), plotArea.Bottom), 3.5, 3.5);
-        }
         if (forecast.Source.TargetResetLocal >= rangeStart && forecast.Source.TargetResetLocal <= rangeEnd)
         {
             var resetX = MapTime(forecast.Source.TargetResetLocal);
@@ -283,6 +280,12 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
 
     private void DrawForecastLabels(DrawingContext drawingContext, ForecastProjection forecast)
     {
+        // The 0% marker straddles the bottom axis, outside the curve's clip rectangle.
+        if (forecast.ExhaustionLocal is { } exhaustedAt && exhaustedAt >= rangeStart && exhaustedAt <= rangeEnd)
+            drawingContext.DrawEllipse(Brushes.White, new Pen(ForecastBrush, 1.8),
+                new Point(MapTime(exhaustedAt), plotArea.Bottom), 3.5, 3.5);
+        if (Compact) return;
+
         var forecastLeft = plotArea.Left + 82;
         var forecastTop = 10d;
         var forecastWidth = plotArea.Right - forecastLeft;
@@ -331,8 +334,9 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
 
     private void DrawAxes(DrawingContext drawingContext)
     {
-        DrawText(drawingContext, "剩余额度", 12, TextBrush, new Point(plotArea.Left, 10));
-        for (var remaining = 100; remaining >= 0; remaining -= 20)
+        if (!Compact) DrawText(drawingContext, "剩余额度", 12, TextBrush, new Point(plotArea.Left, 10));
+        var step = !Compact || plotArea.Height >= 95 ? 20 : plotArea.Height >= 76 ? 25 : plotArea.Height >= 38 ? 50 : 100;
+        for (var remaining = 100; remaining >= 0; remaining -= step)
         {
             var y = MapUsed(100m - remaining);
             drawingContext.DrawLine(GridPen, new Point(plotArea.Left, y), new Point(plotArea.Right, y));
@@ -344,14 +348,17 @@ internal sealed class QuotaConsumptionTimelineChart : FrameworkElement
             var x = MapTime(tick);
             drawingContext.DrawLine(GridPen, new Point(x, plotArea.Top), new Point(x, plotArea.Bottom));
             var alignment = tick == rangeStart ? TextAlignment.Left : tick == rangeEnd ? TextAlignment.Right : TextAlignment.Center;
-            var timeFormat = (rangeEnd - rangeStart).TotalMinutes < 5 ? "MM-dd\nHH:mm:ss" : "MM-dd\nHH:mm";
+            var timeFormat = Compact
+                ? rangeStart.Date == rangeEnd.Date ? "HH:mm" : "MM-dd HH:mm"
+                : (rangeEnd - rangeStart).TotalMinutes < 5 ? "MM-dd\nHH:mm:ss" : "MM-dd\nHH:mm";
             DrawText(drawingContext, tick.ToString(timeFormat, CultureInfo.InvariantCulture), 11, MutedBrush,
-                new Point(x, plotArea.Bottom + 10), alignment);
+                new Point(x, plotArea.Bottom + (Compact ? 6 : 10)), alignment);
         }
         drawingContext.DrawLine(AxisPen, plotArea.BottomLeft, plotArea.BottomRight);
         drawingContext.DrawLine(AxisPen, plotArea.BottomLeft, plotArea.TopLeft);
-        DrawText(drawingContext, "北京时间 (GMT+8)", 11, MutedBrush,
-            new Point(plotArea.Right, RenderSize.Height - 17), TextAlignment.Right);
+        if (!Compact)
+            DrawText(drawingContext, "北京时间 (GMT+8)", 11, MutedBrush,
+                new Point(plotArea.Right, RenderSize.Height - 17), TextAlignment.Right);
     }
 
     private IEnumerable<DateTimeOffset> BuildTimeTicks()
@@ -622,4 +629,15 @@ internal sealed record QuotaTimelineForecastOverlay(
     decimal RemainingPercent,
     decimal RatePerHour,
     DateTimeOffset TargetResetLocal,
-    string Label);
+    string Label)
+{
+    internal DateTimeOffset RecentEnd()
+    {
+        var targetTicks = (TargetResetLocal - StartLocal).Ticks;
+        var hoursToTarget = targetTicks / (decimal)TimeSpan.TicksPerHour;
+        if (RatePerHour * hoursToTarget <= RemainingPercent) return TargetResetLocal;
+        var ticks = Math.Min(targetTicks, Math.Max(TimeSpan.TicksPerHour,
+            RemainingPercent / RatePerHour * TimeSpan.TicksPerHour + TimeSpan.FromMinutes(15).Ticks));
+        return StartLocal.AddTicks((long)ticks);
+    }
+}

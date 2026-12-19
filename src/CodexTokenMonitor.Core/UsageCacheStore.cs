@@ -918,6 +918,27 @@ internal sealed partial class UsageCacheStore
         }
     }
 
+    internal IReadOnlyList<TokenUsageEvent> MergeScannedDay(
+        DateTimeOffset day,
+        IEnumerable<TokenUsageEvent> scannedEvents,
+        bool isComplete,
+        DateTimeOffset scannedThroughLocal,
+        CancellationToken cancellationToken,
+        bool propagateErrors = false)
+    {
+        var date = DateOnly.FromDateTime(day.Date);
+        var merged = UsageEventMerger.Merge(GetDetailEvents(date, cancellationToken).Concat(scannedEvents));
+
+        // A missing source log must not erase a summary-only day. It remains
+        // eligible for a later scan until the detail rows can back its counters.
+        var bucket = merged.Count == 0 && TryGet(date, out var previous)
+            ? previous
+            : CreateBucketFromEvents(day, merged);
+        Put(bucket, isComplete && bucket.Events == merged.Count, scannedThroughLocal, merged,
+            replaceDetailEvents: true, cancellationToken: cancellationToken, propagateErrors: propagateErrors);
+        return merged;
+    }
+
     public void Put(
         TokenUsageBucket bucket,
         bool isComplete = true,

@@ -80,6 +80,9 @@ internal static partial class MainWindowProbe
         var appServerAttempt = appServer.GetType().GetField("lastAttemptUtc", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var attemptBefore = appServerAttempt.GetValue(appServer);
         await CheckStartupUpdatesAsync();
+        await CheckBackgroundSourceSwitchAsync();
+        await CheckQuotaSourceSwitchAsync();
+        await CheckMainForecastAsync();
         var window = CreateWindow();
         var runtime = Get<MonitorRuntime>(window, "runtime");
         var mainWasLoaded = false;
@@ -116,7 +119,7 @@ internal static partial class MainWindowProbe
             Require(Equals(geminiAccount.Content, "切换账号") && geminiAccount.Parent == geminiQuota.Parent &&
                     ReferenceEquals(geminiAccount.Style, window.FindResource("PrimaryButton")),
                 "Gemini account switching is the primary action beside its quota details");
-            Invoke(window, "RefreshGeminiQuotaAccount", modules[UsageSource.Gemini]);
+            await (Task)Invoke(window, "RefreshGeminiQuotaAccountAsync", modules[UsageSource.Gemini])!;
             var geminiCurrentAccount = Get<TextBlock>(window, "GeminiCurrentAccountText");
             Require(geminiCurrentAccount.Parent == geminiAccount.Parent && geminiCurrentAccount.Text == "未检测到登录账号",
                 "Gemini shows a safe signed-out state beside account switching in the isolated workspace");
@@ -840,7 +843,8 @@ internal static partial class MainWindowProbe
             Require(!completion.IsCompleted, "real selection handlers queue behind shared gate");
             await DrainBindingsAsync(window);
             Require(window.Title.StartsWith("Claude Code", StringComparison.Ordinal), "source selection immediately restores its own display");
-            Require(!Get<Button>(window, "CopySummaryButton").IsEnabled, "source switch stays busy while its refresh is pending");
+            Require(tabs.IsEnabled && Get<ComboBox>(window, "RangeModeBox").IsEnabled &&
+                !Get<Button>(window, "CopySummaryButton").IsEnabled, "navigation remains available during a pending read");
             CheckDisplayBindings(window);
         }
         finally
@@ -1004,6 +1008,113 @@ internal static partial class MainWindowProbe
             RequestCount++;
             return Response.Task.WaitAsync(cancellationToken);
         }
+    }
+
+    private static async Task CheckBackgroundSourceSwitchAsync()
+    {
+        var window = CreateWindow();
+        var modules = Get<IReadOnlyDictionary<UsageSource, UsageSourceModule>>(window, "usageModules");
+        var tabs = Get<TabControl>(window, "SourceTabs");
+        var picker = Get<DatePicker>(window, "DatePicker");
+        var gate = Get<SemaphoreSlim>(window, "usageQueryGate");
+        var session = new TaskCompletionSource<(string?, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(window, "geminiSessionRead", session.Task);
+        Select(window, modules[UsageSource.Codex], RangeMode.Day);
+        await RefreshAndDrainAsync(window);
+        await gate.WaitAsync();
+        Task usage, quota;
+        try
+        {
+            SetSuppressed(window, false);
+            tabs.SelectedValue = UsageSource.Gemini;
+            usage = Get<Task>(GetObject(window, "usageRefreshRunner")!, "Completion");
+            quota = Get<Task>(GetObject(window, "quotaRefreshRunner")!, "Completion");
+            await DrainBindingsAsync(window);
+            Require(!usage.IsCompleted && !quota.IsCompleted && window.Title.StartsWith("Gemini") &&
+                Get<Border>(window, "GeminiActivityPanel").Visibility == Visibility.Visible &&
+                Get<Border>(window, "QuotaPanel").Visibility == Visibility.Collapsed,
+                "Gemini replaces Codex before either the account or the usage read completes");
+            Require(window.IsEnabled && tabs.IsEnabled && picker.IsEnabled &&
+                Get<ComboBox>(window, "RangeModeBox").IsEnabled && Get<ComboBox>(window, "DayTimeZoneBox").IsEnabled &&
+                Get<Button>(window, "PreviousButton").IsEnabled && Get<CheckBox>(window, "AutoRefreshBox").IsEnabled,
+                "source, date, time zone and refresh controls stay interactive during background reads");
+            picker.SelectedDate = SeedDay.DateTime;
+            tabs.SelectedValue = UsageSource.Codex;
+            picker.SelectedDate = SeedDay.AddDays(1).DateTime;
+            await DrainBindingsAsync(window);
+            Require(tabs.IsEnabled && window.Title.StartsWith("Codex") && !usage.IsCompleted,
+                "return to Codex does not wait for Gemini");
+        }
+        finally
+        {
+            session.TrySetResult((null, null));
+            gate.Release();
+        }
+        await Task.WhenAll(usage, quota).WaitAsync(TimeSpan.FromSeconds(20));
+        await DrainBindingsAsync(window);
+        Require(window.Title.StartsWith("Codex") && modules[UsageSource.Codex].LastResult?.Summary.TotalTokens == 550 &&
+            modules[UsageSource.Gemini].LastResult is null &&
+            Get<Border>(window, "QuotaPanel").Visibility == Visibility.Visible,
+            "only the last source and date publish after the blocked reads drain");
+        Invoke(window, "SetBusy", true);
+        Require(!tabs.IsEnabled && !picker.IsEnabled, "explicit data transfers still own navigation");
+        Invoke(window, "SetBusy", false);
+        await CloseWindowAsync(window);
+        Results.Add(new { check = "background-source-switch", accountPending = true, usagePending = true, latestDateWins = true });
+    }
+
+    private static async Task CheckQuotaSourceSwitchAsync()
+    {
+        var window = CreateWindow();
+        var modules = Get<IReadOnlyDictionary<UsageSource, UsageSourceModule>>(window, "usageModules");
+        var claude = (ClaudeCodeUsageModule)modules[UsageSource.ClaudeCode];
+        var gate = Get<SemaphoreSlim>(window, "usageQueryGate");
+        Task RefreshQuota() => (Task)Invoke(window, "RefreshQuotaSummaryAsync")!;
+
+        // Simulate a slow Gemini read without relying on network or timer delays.
+        Task SwitchWhileBlocked()
+        {
+            Select(window, modules[UsageSource.Gemini], RangeMode.Day);
+            var first = RefreshQuota();
+            Require(!first.IsCompleted, "Gemini quota read waits for the shared gate");
+            Require(ReferenceEquals(first, RefreshQuota()), "repeat requests join the active read");
+            Select(window, claude, RangeMode.Day);
+            return Task.WhenAll(first, RefreshQuota());
+        }
+
+        Task run;
+        await gate.WaitAsync();
+        try { run = SwitchWhileBlocked(); }
+        finally { gate.Release(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(20));
+        Require(claude.CurrentActivity is not null, "switching sources during a quota read refreshes the active header");
+
+        claude.CurrentActivity = null;
+        await gate.WaitAsync();
+        try
+        {
+            run = SwitchWhileBlocked();
+            Select(window, modules[UsageSource.Gemini], RangeMode.Day);
+            _ = RefreshQuota();
+        }
+        finally { gate.Release(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(20));
+        Require(claude.CurrentActivity is null && ((GeminiUsageModule)modules[UsageSource.Gemini]).CurrentActivity is not null,
+            "returning to the first source skips the obsolete queued header");
+
+        await gate.WaitAsync();
+        try
+        {
+            run = SwitchWhileBlocked();
+            window.Close();
+        }
+        finally { gate.Release(); }
+        await CloseWindowAsync(window);
+        try { await run.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (OperationCanceledException) { }
+        Require(claude.CurrentActivity is null && !Get<bool>(window, "isQuotaRefreshing"),
+            "closing drains the quota runner without starting the waiting read");
+        Results.Add(new { check = "quota-source-switch", autoRefresh = false, queuedReadSkippedOnClose = true });
     }
 
     private static MainWindow CreateWindow(GitHubReleaseUpdateChecker? checker = null)

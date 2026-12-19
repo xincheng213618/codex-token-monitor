@@ -163,13 +163,7 @@ public partial class QuotaConsumptionTimelineView : UserControl
                 break;
             case 5 when forecast is not null:
                 start = last - first > TimeSpan.FromHours(3) ? last.AddHours(-3) : first;
-                var targetTicks = (forecast.TargetResetLocal - forecast.StartLocal).Ticks;
-                var hoursToTarget = targetTicks / (decimal)TimeSpan.TicksPerHour;
-                var forecastTicks = forecast.RatePerHour * hoursToTarget <= forecast.RemainingPercent
-                    ? targetTicks
-                    : Math.Min(targetTicks, Math.Max(TimeSpan.TicksPerHour,
-                        forecast.RemainingPercent / forecast.RatePerHour * TimeSpan.TicksPerHour + TimeSpan.FromMinutes(15).Ticks));
-                end = forecast.StartLocal.AddTicks((long)forecastTicks);
+                end = forecast.RecentEnd();
                 label = end < forecast.TargetResetLocal
                     ? $"实测 + 近期预测 · 目标 {forecast.TargetResetLocal:MM-dd HH:mm} 在右侧范围之外"
                     : "实测 + 近期预测 · 已覆盖目标时间";

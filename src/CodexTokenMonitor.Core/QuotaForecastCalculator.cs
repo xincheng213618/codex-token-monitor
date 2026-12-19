@@ -91,6 +91,14 @@ internal sealed record QuotaForecastLookbackSelection(
 /// </summary>
 internal static class QuotaForecastCalculator
 {
+    internal static readonly TimeSpan[] Lookbacks =
+        [TimeSpan.FromMinutes(15), TimeSpan.FromHours(1), TimeSpan.FromHours(3), TimeSpan.MaxValue];
+    internal const int DefaultLookbackIndex = 1;
+
+    public static QuotaForecastResult ForecastObserved(QuotaCycleAnalysisResult analysis, DateTimeOffset now) =>
+        BuildAdaptive(analysis, new QuotaModelCapacityReport("-", []), Lookbacks[DefaultLookbackIndex],
+            Lookbacks, analysis.Period.ResetAt, nowLocal: now, priceCatalog: []).Result;
+
     public static readonly TimeSpan MinimumSampleDuration = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
     public const decimal MinimumUsageCoveragePercent = 95m;

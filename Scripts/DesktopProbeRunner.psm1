@@ -99,8 +99,8 @@ function Test-DesktopProbeReport {
     # fine; silently dropping cancellation/isolation/recovery coverage is not.
     $required = switch ($Suite) {
         'main' { @('display-bindings-initialized', 'registered-tabs', 'historical-cycle-gate',
-            'materialized-cycle-display', 'source-selection-round-trip', 'latest-wins-source-and-range',
-            'independent-window-recovery', 'shared-import-copy-binding', 'empty-to-ready-binding',
+            'materialized-cycle-display', 'source-selection-round-trip', 'latest-wins-source-and-range', 'quota-source-switch',
+            'main-quota-forecast', 'independent-window-recovery', 'shared-import-copy-binding', 'empty-to-ready-binding',
             'main-price-failure', 'main-price-recovery', 'startup-update-check', 'real-closing-drain',
             'status-speed-refresh', 'speed-analysis-window', 'speed-analysis-history', 'isolation') }
         'settings' { @('normal-load', 'failed-load-and-retry', 'failed-save-and-retry', 'ten-display-slots', 'isolation-and-shutdown') }
@@ -128,6 +128,10 @@ function Test-DesktopProbeReport {
             }
             Assert-ProbeFlags (Get-ProbeCheck $report 'materialized-cycle-display') @{ bypassesGate = $true }
             Assert-ProbeFlags (Get-ProbeCheck $report 'latest-wins-source-and-range') @{ supersededPublished = $false }
+            Assert-ProbeFlags (Get-ProbeCheck $report 'main-quota-forecast') @{
+                projectedRunout = $true; samePlotBounds = $true; detailsPreserved = $true
+                trendRestored = $true; historyHasNoForecast = $true; hiddenOnKimi = $true
+            }
             $startup = Get-ProbeCheck $report 'startup-update-check'
             Assert-ProbeFlags $startup @{
                 usageGateIndependent = $true; dispatcherResponsive = $true; newerReleaseEntry = $true
@@ -195,7 +199,8 @@ function Test-DesktopProbeReport {
     Assert-ProbeCondition ($isolationPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) 'Fixture root escaped the suite directory.'
     $renders = @($report.checks | Where-Object check -EQ 'render')
     $requiredImages = switch ($Suite) {
-        'main' { @('wpf-architecture-probe.png', 'main-source-round-trip.png', 'main-independent-window.png', 'main-stale-result.png', 'main-first-failure.png', 'main-successful-empty.png', 'main-empty-recovered.png', 'startup-update-available.png', 'main-usage-analysis.png', 'main-usage-analysis-narrow.png', 'main-realtime-data.png', 'main-realtime-data-narrow.png', 'main-speed-window.png', 'main-speed-window-history.png') }
+        'main' { @('wpf-architecture-probe.png', 'main-source-round-trip.png', 'main-independent-window.png', 'main-stale-result.png', 'main-first-failure.png', 'main-successful-empty.png', 'main-empty-recovered.png', 'startup-update-available.png', 'main-usage-analysis.png', 'main-usage-analysis-narrow.png', 'main-realtime-data.png', 'main-realtime-data-narrow.png', 'main-speed-window.png', 'main-speed-window-history.png',
+            'main-forecast-1380.png', 'main-forecast-1060.png') }
         'settings' {
             foreach ($window in @('ModelPricesWindow', 'SubscriptionPlanWindow', 'ResetOpportunityWindow')) {
                 foreach ($state in @('healthy', 'load-failure', 'save-failure')) { "$window-$state.png" }
