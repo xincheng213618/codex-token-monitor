@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
 namespace CodexTokenMonitor;
@@ -35,6 +36,34 @@ internal sealed class AntigravityDesktop : IAntigravityDesktop
 
     public string ExecutablePath { get; }
     public bool IsRunning => ReadDesktopProcesses(sessionId, user).Contains(ExecutablePath);
+
+    // This is a last-login hint, not a credential. Ignore it when the desktop is closed.
+    public static string? ReadLoginHint()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } sid || ReadDesktopProcesses(process.SessionId, sid).Count == 0)
+                return null;
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Antigravity", "app_storage.json");
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return ReadLoginHint(stream);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static string? ReadLoginHint(Stream stream)
+    {
+        using var document = JsonDocument.Parse(stream);
+        return document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty("agy.onboarding.lastLoginUsername", out var email) &&
+            email.ValueKind == JsonValueKind.String ? GeminiCliQuotaReader.NormalizeEmail(email.GetString()) : null;
+    }
 
     public static AntigravityDesktop Find()
     {

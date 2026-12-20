@@ -6,9 +6,8 @@ namespace CodexTokenMonitor;
 internal partial class GeminiAccountsWindow : Window
 {
     private readonly GeminiAccountService service = GeminiAccountService.Instance;
-    private string? currentEmail;
+    private bool hasConflict;
     private bool isBusy;
-    private bool hasReadAccount;
 
     public GeminiAccountsWindow()
     {
@@ -19,12 +18,16 @@ internal partial class GeminiAccountsWindow : Window
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) =>
-        await ReloadAsync(successMessage: "已同步当前账号。", progressMessage: "正在同步当前账号…", synchronizeCurrent: true);
+        await ReloadAsync(progressMessage: "正在核对当前账号和额度…", synchronizeCurrent: true);
 
-    internal void SetCliInstallRequired(bool required) =>
+    internal void SetCliInstallRequired(bool required)
+    {
         CliInstallPrompt.Visibility = required ? Visibility.Visible : Visibility.Collapsed;
+        MinHeight = required ? 492 : 440;
+    }
 
     internal Func<Window, Button, Task>? InstallCli { get; init; }
+    internal Func<Task>? QueryQuota { get; init; }
 
     private async void InstallCli_Click(object sender, RoutedEventArgs e)
     {
@@ -35,10 +38,11 @@ internal partial class GeminiAccountsWindow : Window
 
     private async void AddAccount_Click(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show(this, "将保存当前会话并重新打开 Antigravity 的登录界面。请先保存工作并结束正在运行的任务。残留的 Antigravity 后台进程会一并退出。继续？",
+        var warning = hasConflict ? ConflictWarning : "将保存当前会话。";
+        if (MessageBox.Show(this, warning + "即将重新打开 Antigravity 的登录界面。请先保存工作并结束正在运行的任务。残留的 Antigravity 后台进程会一并退出。继续？",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        await ReloadAsync(service.AddAccountAsync, "请在 Antigravity 完成 Google 登录，再回来点「刷新」。",
+        await ReloadAsync(() => service.AddAccountAsync(hasConflict), "请在 Antigravity 完成 Google 登录，再回来点「刷新」。",
             "正在打开 Antigravity 登录界面…");
     }
 
@@ -54,16 +58,19 @@ internal partial class GeminiAccountsWindow : Window
     private async void SwitchAccount_Click(object sender, RoutedEventArgs e)
     {
         if (AccountsList.SelectedItem is not AccountRow { Account: var account, IsCurrent: false }) return;
-        if (MessageBox.Show(this, $"切换到 {account.Email} 会关闭并重新启动 Antigravity，残留的 Antigravity 后台进程也会退出。请先保存工作并结束正在运行的任务。现在切换？",
+        var warning = hasConflict ? ConflictWarning : "";
+        if (MessageBox.Show(this, warning + $"切换到 {account.Email} 会关闭并重新启动 Antigravity，残留的 Antigravity 后台进程也会退出。请先保存工作并结束正在运行的任务。现在切换？",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        await ReloadAsync(() => service.SwitchAsync(account.Id),
-            "已应用所选账号并启动 Antigravity。若 Google 要求重新授权，请完成登录后点「刷新」。", "正在切换并重新启动 Antigravity…");
+        await ReloadAsync(() => service.SwitchAsync(account.Id, hasConflict),
+            progressMessage: "正在重新启动 Antigravity 并核对登录账号…", switchTarget: account.Email);
     }
+
+    private const string ConflictWarning = "账号不一致，当前会话无法备份，继续后可能需要重新登录。已保存的记录会保留。\n\n";
 
     private async Task ReloadAsync(Func<Task>? operation = null,
         string successMessage = "凭据加密保存在当前 Windows 用户下。", string progressMessage = "正在更新账号列表…",
-        bool synchronizeCurrent = false)
+        bool synchronizeCurrent = false, string? switchTarget = null)
     {
         if (isBusy) return;
         isBusy = true;
@@ -73,28 +80,26 @@ internal partial class GeminiAccountsWindow : Window
         {
             SetCliInstallRequired(await Task.Run(() => GeminiCliQuotaReader.FindExecutable() is null));
             if (operation is not null) await operation();
-            Func<GeminiAccountState> readState = synchronizeCurrent ? service.SynchronizeCurrent : service.ReadState;
+            var expected = synchronizeCurrent ? (await Task.Run(service.ReadState)).Login.QueryEmail : null;
+            if ((synchronizeCurrent || switchTarget is not null) && QueryQuota is not null) await QueryQuota();
             var (state, rows) = await Task.Run(() =>
             {
-                var state = readState();
+                var state = expected is not null ? service.SynchronizeCurrent(expected) : service.ReadState();
                 var now = BeijingClock.Now;
-                var rows = state.Accounts.Select(account => AccountRow.Create(account, state.CurrentEmail, now))
+                var rows = state.Accounts.Select(account => AccountRow.Create(account, state.Login, now))
                     .OrderByDescending(row => row.IsCurrent).ToArray();
                 return (state, rows);
             });
-            var emailChanged = hasReadAccount && !string.Equals(currentEmail, state.CurrentEmail, StringComparison.OrdinalIgnoreCase);
-            hasReadAccount = true;
-            currentEmail = state.CurrentEmail;
-            CurrentAccountText.Text = currentEmail ?? "未检测到已登录的个人 Google 账号";
+            hasConflict = state.Login.Conflict is not null;
+            CurrentAccountText.Text = hasConflict ? "账号不一致，已暂停同步" :
+                state.CurrentEmail ?? "未检测到已登录的个人 Google 账号";
+            LoginHintText.Text = state.Login.Conflict ?? "在 Antigravity 完成登录后，点「刷新」核对并保存当前账号。";
 
             var selectedId = (AccountsList.SelectedItem as AccountRow)?.Account.Id;
             AccountsList.ItemsSource = rows;
             AccountsList.SelectedItem = rows.FirstOrDefault(row => row.Account.Id == selectedId)
                 ?? rows.FirstOrDefault(row => !row.IsCurrent) ?? rows.FirstOrDefault();
-            StatusText.Text = synchronizeCurrent && currentEmail is null
-                ? "请在 Antigravity 桌面版的账号设置中确认登录状态，再点「刷新」。"
-                : successMessage;
-            if (emailChanged) CurrentAccountChanged?.Invoke(this, EventArgs.Empty);
+            StatusText.Text = DescribeState(state, switchTarget, synchronizeCurrent, expected, successMessage);
         }
         catch (InvalidOperationException ex)
         {
@@ -111,7 +116,25 @@ internal partial class GeminiAccountsWindow : Window
         }
     }
 
-    internal event EventHandler? CurrentAccountChanged;
+    private static string DescribeState(GeminiAccountState state, string? switchTarget,
+        bool synchronizeCurrent, string? expected, string successMessage)
+    {
+        if (state.Login.Conflict is not null)
+            return "已保留原记录。请等桌面版加载完成后刷新，仍不一致时请在 Antigravity 中核对登录。";
+        if (state.StorageProblem is not null) return state.StorageProblem;
+        if (switchTarget is not null)
+        {
+            var matched = string.Equals(state.CurrentEmail, switchTarget, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(state.Login.DesktopEmail, switchTarget, StringComparison.OrdinalIgnoreCase);
+            return matched ? $"桌面登录记录与 Windows 凭据一致，当前为 {switchTarget}。"
+                : $"尚未确认切换到 {switchTarget}。请核对 Antigravity 的登录状态后刷新。";
+        }
+        if (!synchronizeCurrent) return successMessage;
+        if (state.CurrentEmail is null || expected is null)
+            return "请在 Antigravity 桌面版的账号设置中确认登录状态，再点「刷新」。";
+        return state.Added ? $"已新增 {state.CurrentEmail}，共 {state.Accounts.Count} 个账号。"
+            : $"已更新 {state.CurrentEmail}，未新增账号。";
+    }
 
     private void UpdateButtons()
     {
@@ -129,9 +152,11 @@ internal partial class GeminiAccountsWindow : Window
     {
         public string LoginStatus => IsCurrent ? "当前" : "";
 
-        public static AccountRow Create(GeminiSavedAccount account, string? currentEmail, DateTimeOffset now)
+        public static AccountRow Create(GeminiSavedAccount account, GeminiLogin login, DateTimeOffset now)
         {
-            var isCurrent = string.Equals(account.Email, currentEmail, StringComparison.OrdinalIgnoreCase);
+            if (login.Conflict is not null && string.Equals(account.Email, login.CredentialEmail, StringComparison.OrdinalIgnoreCase))
+                return new(account, false, "待核对", "—", "账号不一致，已隐藏此账号的缓存额度。");
+            var isCurrent = string.Equals(account.Email, login.Email, StringComparison.OrdinalIgnoreCase);
             if (GeminiRateLimitLog.ReadLastCliWeek(account.Id) is not { } reading)
                 return new(account, isCurrent, "暂无读数", "—", "等待该账号的 Antigravity CLI 读数。");
 

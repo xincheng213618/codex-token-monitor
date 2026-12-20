@@ -9,6 +9,7 @@ public partial class MainWindow
     private const string GeminiQuotaWaiting = "等待 Gemini 任务结束后更新";
     private string? geminiQuotaAccountId;
     private string? geminiQuotaEmail;
+    private string? geminiDisputedEmail;
     private string? geminiQuotaStatus;
     private bool geminiCliInstallRequired;
     private bool geminiCliInstalling;
@@ -17,11 +18,11 @@ public partial class MainWindow
     private bool geminiQuotaPageOpened;
     private string? geminiQuotaReadAccountId;
     private Task? geminiQuotaRead;
-    private Task<(string? AccountId, string? Email)>? geminiSessionRead;
+    private Task<GeminiLogin>? geminiSessionRead;
 
     // The CLI and the local header start together. Share one in-flight lookup
-    // so they don't contend for the credential store's non-blocking mutex.
-    private Task<(string? AccountId, string? Email)> ReadGeminiSessionAsync() =>
+    // so they don't contend for the credential store's mutex.
+    private Task<GeminiLogin> ReadGeminiSessionAsync() =>
         geminiSessionRead is { IsCompleted: false } pending ? pending :
             geminiSessionRead = Task.Run(GeminiAccountService.Instance.ReadQuotaSession, runtime.LifetimeToken);
 
@@ -36,11 +37,13 @@ public partial class MainWindow
         try
         {
             var email = geminiQuotaEmail;
+            var disputed = geminiDisputedEmail;
             var isCached = geminiQuotaStatus is not null;
             var weeklyAccounts = await Task.Run(() => ReadGeminiWeeklyAccounts(
-                GeminiAccountService.Instance.ReadSavedAccounts(), accountId, email, BeijingClock.Now, isCached),
+                GeminiAccountService.Instance.ReadSavedAccounts(), accountId, email, BeijingClock.Now, isCached, disputed),
                 runtime.LifetimeToken);
-            if (!isClosed && ReferenceEquals(CurrentModule(), geminiModule) && accountId == geminiQuotaAccountId)
+            if (!isClosed && ReferenceEquals(CurrentModule(), geminiModule) && accountId == geminiQuotaAccountId &&
+                disputed == geminiDisputedEmail)
                 ApplyGeminiWeeklyAccounts(weeklyAccounts);
 
             GeminiActivitySnapshot snapshot;
@@ -64,7 +67,8 @@ public partial class MainWindow
                     var loadedReadings = GeminiQuotaReadingStore.Load();
                     var currentSnapshot = GeminiActivityReader.ReadCurrent(
                         range.Start, range.End, BeijingClock.Now, loadedReadings, runtime.LifetimeToken);
-                    if (GeminiQuotaEstimator.RecordSnapshot(currentSnapshot, loadedReadings))
+                    if (accountId != GeminiAccountService.UnavailableQuotaAccountId &&
+                        GeminiQuotaEstimator.RecordSnapshot(currentSnapshot, loadedReadings))
                     {
                         loadedReadings = GeminiQuotaReadingStore.Load();
                     }
@@ -163,7 +167,7 @@ public partial class MainWindow
         if (isClosed || (turn is null && CurrentModule() is not GeminiUsageModule)) return;
         var module = CurrentModule() as GeminiUsageModule;
         if (module is not null) ApplyGeminiQuotaSession(module, session);
-        if (session.AccountId is not { } accountId || session.Email is not { } email)
+        if (session.QueryEmail is not { } email)
         {
             if (module is null) return;
             var missing = await Task.Run(() => GeminiCliQuotaReader.FindExecutable() is null, cancellationToken);
@@ -173,6 +177,7 @@ public partial class MainWindow
             return;
         }
 
+        var accountId = GeminiAccountService.AccountId(email);
         if (geminiQuotaReadAccountId == accountId && geminiQuotaRead is { IsCompleted: false } pending)
         {
             await pending;
@@ -191,7 +196,7 @@ public partial class MainWindow
         await GeminiAccountService.QuotaSessionGate.WaitAsync(cancellationToken);
         try
         {
-            if ((await ReadGeminiSessionAsync()).AccountId != accountId || isClosed ||
+            if (!string.Equals((await ReadGeminiSessionAsync()).QueryEmail, email, StringComparison.OrdinalIgnoreCase) || isClosed ||
                 (turn is not null && AutoRefreshBox.IsChecked != true)) return;
 
             using var scope = GeminiQuotaStorage.UseAccount(accountId);
@@ -207,24 +212,10 @@ public partial class MainWindow
 
             // ReadAsync locates and starts agy.exe before its first asynchronous wait.
             var result = await Task.Run(() => GeminiCliQuotaReader.ReadAsync(cancellationToken), cancellationToken);
-            if ((await ReadGeminiSessionAsync()).AccountId != accountId || isClosed) return;
+            if (isClosed) return;
 
             SetGeminiCliInstallRequired(result.Status == GeminiCliQuotaReadStatus.NotInstalled);
-            if (result.AccountEmail is { } reported && !string.Equals(reported, email, StringComparison.OrdinalIgnoreCase))
-            {
-                status = "CLI 登录账号不一致";
-            }
-            else
-            {
-                status = result.Status switch
-                {
-                    GeminiCliQuotaReadStatus.Success => null,
-                    GeminiCliQuotaReadStatus.NotInstalled => GeminiCliInstallFeedback.MissingCli,
-                    _ => "本次 CLI 查询未取得额度"
-                };
-                if (result.Snapshot is { } snapshot)
-                    await Task.Run(() => GeminiRateLimitLog.SaveCurrent(snapshot), cancellationToken);
-            }
+            status = await Task.Run(() => GeminiAccountService.Instance.CommitQuotaRead(email, result), cancellationToken);
         }
         finally { GeminiAccountService.QuotaSessionGate.Release(); }
 
@@ -294,16 +285,19 @@ public partial class MainWindow
         }
     });
 
-    private string? ApplyGeminiQuotaSession(GeminiUsageModule module, (string? AccountId, string? Email) session)
+    private string? ApplyGeminiQuotaSession(GeminiUsageModule module, GeminiLogin session)
     {
-        var (accountId, email) = session;
+        var accountId = session.AccountId;
+        var email = session.Email;
+        var disputed = session.Conflict is null ? null : session.CredentialEmail;
         geminiQuotaEmail = email;
-        GeminiCurrentAccountText.Text = email ?? "未检测到登录账号";
-        if (accountId == geminiQuotaAccountId) return accountId;
+        GeminiCurrentAccountText.Text = disputed is not null ? "账号不一致，请点「切换账号」核对" : email ?? "未检测到登录账号";
+        if (accountId == geminiQuotaAccountId && disputed == geminiDisputedEmail) return accountId;
 
+        geminiDisputedEmail = disputed;
         geminiQuotaAccountId = accountId;
         ApplyGeminiWeeklyAccounts([]);
-        geminiQuotaStatus = email is null ? "请先登录 Antigravity" :
+        geminiQuotaStatus = disputed is not null ? "账号不一致，已暂停同步" : email is null ? "请先登录 Antigravity" :
             geminiLastQuotaAttempt is { } last && last.AccountId == accountId
                 ? last.Status
                 : geminiQuotaHookProblem ?? GeminiQuotaWaiting;
@@ -330,7 +324,7 @@ public partial class MainWindow
 
     internal static IReadOnlyList<GeminiWeeklyAccountRow> ReadGeminiWeeklyAccounts(
         IReadOnlyList<GeminiSavedAccount> saved, string? activeId, string? activeEmail,
-        DateTimeOffset now, bool activeIsCached)
+        DateTimeOffset now, bool activeIsCached, string? disputedEmail = null)
     {
         var accounts = saved.ToList();
         if (activeId is not null && activeEmail is not null && accounts.All(account => account.Id != activeId))
@@ -339,8 +333,10 @@ public partial class MainWindow
         if (accounts.Count < 2) return [];
         return accounts.OrderByDescending(account => account.Id == activeId)
             .ThenBy(account => account.Email, StringComparer.OrdinalIgnoreCase)
-            .Select(account => GeminiWeeklyAccountRow.Create(account.Email, account.Id == activeId,
-                GeminiRateLimitLog.ReadLastCliWeek(account.Id), now, activeIsCached))
+            .Select(account => string.Equals(account.Email, disputedEmail, StringComparison.OrdinalIgnoreCase)
+                ? new GeminiWeeklyAccountRow(account.Email, "待核对", "已暂停同步", "账号不一致，已隐藏此账号的缓存额度。", false)
+                : GeminiWeeklyAccountRow.Create(account.Email, account.Id == activeId,
+                    GeminiRateLimitLog.ReadLastCliWeek(account.Id), now, activeIsCached))
             .ToArray();
     }
 
@@ -486,8 +482,11 @@ public partial class MainWindow
 
     private async void GeminiAccountButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new GeminiAccountsWindow { Owner = this, InstallCli = InstallGeminiCliAsync };
-        dialog.CurrentAccountChanged += async (_, _) => await RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken));
+        var dialog = new GeminiAccountsWindow
+        {
+            Owner = this, InstallCli = InstallGeminiCliAsync,
+            QueryQuota = () => RequestGeminiQuotaAsync(runtime.LifetimeToken)
+        };
         dialog.ShowDialog();
         await RunUiActionAsync(RefreshQuotaSummaryAsync);
     }
@@ -511,7 +510,7 @@ public partial class MainWindow
         {
             Owner = this,
             InstallCli = InstallGeminiCliAsync,
-            QueryQuotaOnAccountChange = () => RunUiActionAsync(() => RequestGeminiQuotaAsync(runtime.LifetimeToken))
+            QueryQuotaOnAccountChange = () => RequestGeminiQuotaAsync(runtime.LifetimeToken)
         };
         if (dialog.ShowDialog() != true || dialog.OpenCycle is not { } selected || isClosed) return;
         if (await RefreshGeminiQuotaAccountAsync(module) != dialog.OpenCycleAccountId ||

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 
@@ -10,6 +11,8 @@ internal enum GeminiCliQuotaReadStatus
 {
     Success,
     NotInstalled,
+    UnverifiedAccount,
+    ConflictingAccounts,
     Unavailable
 }
 
@@ -30,20 +33,28 @@ internal static class GeminiCliQuotaReader
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Timeout);
+        string? logPath = null;
         try
         {
-            var result = await RunAsync(executable, ["usage", "--json"], deadline.Token).ConfigureAwait(false);
-            if (result.ExitCode != 0 && IsUnsupportedUsageCommand(result))
-            {
-                result = await RunAsync(executable, ["-p", "/usage", "--output-format", "json"], deadline.Token)
-                    .ConfigureAwait(false);
-            }
+            // agy 1.5.27 omits email from usage JSON and its usage subcommand rejects --log-file.
+            // The equivalent slash command supports a private log for exactly this invocation.
+            logPath = Path.GetTempFileName();
+            var result = await RunAsync(executable,
+                ["-p", "/usage", "--output-format", "json", "--log-file", logPath], deadline.Token).ConfigureAwait(false);
 
             if (result.ExitCode == 0 && Parse(result.Output, BeijingClock.Now) is { } reading)
-                return reading;
+                return ConfirmAccount(reading, File.ReadLines(logPath));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException) { }
+        finally
+        {
+            if (logPath is not null)
+            {
+                try { File.Delete(logPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
 
         return new(GeminiCliQuotaReadStatus.Unavailable);
     }
@@ -111,12 +122,29 @@ internal static class GeminiCliQuotaReader
         }
     }
 
-    private static bool IsUnsupportedUsageCommand((int ExitCode, string Output, string Error) result)
+    internal static string? NormalizeEmail(string? value)
     {
-        var message = result.Error + "\n" + result.Output;
-        return message.Contains("unknown command \"usage\"", StringComparison.OrdinalIgnoreCase) ||
-               message.Contains("unknown command 'usage'", StringComparison.OrdinalIgnoreCase) ||
-               message.Contains("unknown flag: --json", StringComparison.OrdinalIgnoreCase);
+        var email = value?.Trim();
+        return email is { Length: > 0 and <= 254 } && MailAddress.TryCreate(email, out var address) &&
+            string.Equals(address.Address, email, StringComparison.Ordinal) ? email : null;
+    }
+
+    internal static GeminiCliQuotaReadResult ConfirmAccount(GeminiCliQuotaReadResult reading, IEnumerable<string> log)
+    {
+        const string marker = "] OAuth: authenticated successfully as ";
+        var email = NormalizeEmail(reading.AccountEmail);
+        if (reading.AccountEmail is not null && email is null) return new(GeminiCliQuotaReadStatus.UnverifiedAccount);
+        foreach (var line in log)
+        {
+            var index = line.IndexOf(marker, StringComparison.Ordinal);
+            if (index < 0 || !line.AsSpan(0, index).Contains("server_oauth.go:", StringComparison.Ordinal)) continue;
+            var candidate = NormalizeEmail(line[(index + marker.Length)..]);
+            if (candidate is null) return new(GeminiCliQuotaReadStatus.UnverifiedAccount);
+            if (email is not null && !string.Equals(candidate, email, StringComparison.OrdinalIgnoreCase))
+                return new(GeminiCliQuotaReadStatus.ConflictingAccounts);
+            email ??= candidate;
+        }
+        return email is null ? new(GeminiCliQuotaReadStatus.UnverifiedAccount) : reading with { AccountEmail = email };
     }
 
     internal static GeminiCliQuotaReadResult? Parse(string output, DateTimeOffset observed)

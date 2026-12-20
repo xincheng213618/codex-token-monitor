@@ -229,6 +229,7 @@ internal static class GeminiRateLimitLog
 
     public static GeminiRateLimitSnapshot? ReadLatestForDisplay(DateTimeOffset nowLocal)
     {
+        if (GeminiQuotaStorage.CurrentAccountId == GeminiQuotaStorage.UnavailableAccountId) return null;
         var snapshots = ReadAllSnapshots();
         return GeminiQuotaStorage.GetSharedStatuslineStart() is { } since
             ? Latest(snapshots.Concat(ReadSharedStatusline(since)), nowLocal, cliOnly: true)

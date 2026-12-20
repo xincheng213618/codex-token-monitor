@@ -92,8 +92,7 @@ internal partial class GeminiQuotaWindow : Window
 
     private async void ManageAccounts_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new GeminiAccountsWindow { Owner = this, InstallCli = InstallCli };
-        dialog.CurrentAccountChanged += async (_, _) => await RefreshSharedQuotaAsync(query: QueryQuotaOnAccountChange);
+        var dialog = new GeminiAccountsWindow { Owner = this, InstallCli = InstallCli, QueryQuota = QueryQuotaOnAccountChange };
         dialog.ShowDialog();
         ManageAccountsButton.IsEnabled = false;
         try
@@ -106,11 +105,11 @@ internal partial class GeminiQuotaWindow : Window
         }
     }
 
-    private async Task RefreshSharedQuotaAsync(bool reloadHistory = false, Func<Task>? query = null)
+    private async Task RefreshSharedQuotaAsync(bool reloadHistory = false)
     {
         try
         {
-            await (query ?? refreshQuota)();
+            await refreshQuota();
             await RefreshViewAsync(reloadHistory);
         }
         catch (OperationCanceledException) when (closed || runtime?.IsStopping == true) { }

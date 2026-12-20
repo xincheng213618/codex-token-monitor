@@ -495,6 +495,52 @@ public sealed class GeminiModuleTests : IDisposable
     }
 
     [Fact]
+    public void CliQuota_RequiresOneConsistentIdentityFromTheSameCommand()
+    {
+        const string first = "one@example.test";
+        const string second = "two@example.test";
+        static string Success(string email) =>
+            $"I1220 13:00:00.000000       1 server_oauth.go:258] OAuth: authenticated successfully as {email}";
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = new GeminiRateLimitSnapshot(now, null, new(73.2, now.AddDays(1), now));
+        var reading = new GeminiCliQuotaReadResult(GeminiCliQuotaReadStatus.Success, snapshot);
+
+        var verified = GeminiCliQuotaReader.ConfirmAccount(reading, [Success(first), Success(first.ToUpperInvariant())]);
+        Assert.Equal(first, verified.AccountEmail);
+        Assert.Same(snapshot, verified.Snapshot);
+        Assert.Equal(verified, GeminiCliQuotaReader.ConfirmAccount(reading with { AccountEmail = first }, []));
+
+        void AssertRejected(GeminiCliQuotaReadResult result, GeminiCliQuotaReadStatus status)
+        {
+            Assert.Equal(status, result.Status);
+            Assert.Null(result.Snapshot);
+            Assert.Null(result.AccountEmail);
+        }
+        AssertRejected(GeminiCliQuotaReader.ConfirmAccount(reading, []), GeminiCliQuotaReadStatus.UnverifiedAccount);
+        AssertRejected(GeminiCliQuotaReader.ConfirmAccount(reading,
+            [$"Cached user {first}", $"plugin.go:1] OAuth: authenticated successfully as {first}"]),
+            GeminiCliQuotaReadStatus.UnverifiedAccount);
+        AssertRejected(GeminiCliQuotaReader.ConfirmAccount(reading, [Success("broken")]),
+            GeminiCliQuotaReadStatus.UnverifiedAccount);
+        AssertRejected(GeminiCliQuotaReader.ConfirmAccount(reading, [Success(first), Success(second)]),
+            GeminiCliQuotaReadStatus.ConflictingAccounts);
+        AssertRejected(GeminiCliQuotaReader.ConfirmAccount(reading with { AccountEmail = first }, [Success(second)]),
+            GeminiCliQuotaReadStatus.ConflictingAccounts);
+    }
+
+    [Fact]
+    public void UnconfirmedGeminiLogin_DoesNotInheritSharedStatuslineReadings()
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "unconfirmed"));
+        GeminiQuotaStorage.ObserveStatuslineAccount(GeminiQuotaStorage.UnavailableAccountId);
+        using var scope = GeminiQuotaStorage.UseAccount(GeminiQuotaStorage.UnavailableAccountId);
+        Assert.Null(GeminiQuotaStorage.GetSharedStatuslineStart());
+        var now = DateTimeOffset.UtcNow;
+        GeminiRateLimitLog.SaveCurrent(new(now, null, new(73.2, now.AddDays(1), now)));
+        Assert.Null(GeminiRateLimitLog.ReadLatestForDisplay(now));
+    }
+
+    [Fact]
     public void LiveQuota_UsesCliWindowsAndPreservesDesktopHistory()
     {
         using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(root, "cli-display-quota-cache"));

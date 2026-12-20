@@ -6,6 +6,7 @@ namespace CodexTokenMonitor;
 
 internal static class GeminiQuotaStorage
 {
+    internal const string UnavailableAccountId = "antigravity-account-unavailable";
     private static readonly AsyncLocal<AccountScope?> CurrentScope = new();
     private static readonly object StatuslineGate = new();
 
@@ -43,7 +44,7 @@ internal static class GeminiQuotaStorage
         }
     }
 
-    internal static DateTimeOffset? GetSharedStatuslineStart() => CurrentAccountId is { } accountId &&
+    internal static DateTimeOffset? GetSharedStatuslineStart() => CurrentAccountId is { } accountId && accountId != UnavailableAccountId &&
         ReadStatuslineAccount() is { } session && session.AccountId == accountId ? session.SinceUtc : null;
 
     private static StatuslineAccount? ReadStatuslineAccount()

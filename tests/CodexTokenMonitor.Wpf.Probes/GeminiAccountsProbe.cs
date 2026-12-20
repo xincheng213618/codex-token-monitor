@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 
 namespace CodexTokenMonitor.Wpf.Probes;
@@ -6,6 +7,7 @@ internal static class GeminiAccountsProbe
 {
     private const string First = "first@example.test";
     private const string Second = "second@example.test";
+    private const string Third = "third@example.test";
     private const string Active = GeminiAccountService.ActiveTarget;
 
     public static void Run(string output)
@@ -75,11 +77,89 @@ internal static class GeminiAccountsProbe
         Check(service.ReadState().CurrentEmail == Second && service.ReadState().Accounts.Single().Id == first.Id,
             "Removing a saved account leaves the active native session intact.");
 
+        VerifyThreeAccounts(output);
         VerifyWindowsCredentialRoundTrip();
         ProbeReport.Write(output, "gemini-accounts", true, null, new object[]
         {
             "Account sync, repeat refresh, signed-out refresh, native sign-in preparation, scoped quota identity, refresh during shutdown, launch-failure rollback, invalid identity, removal, and isolated Windows credential I/O passed.",
+            "Three profiles, third-to-first switch, desktop and CLI mismatch protection, unverified quota rejection, mid-query account changes, and recovery passed.",
         });
+    }
+
+    private static void VerifyThreeAccounts(string output)
+    {
+        using var cache = MonitorCachePaths.PushLocalAppDataRoot(Path.Combine(output, "accounts"));
+        using var sample = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string>
+        {
+            ["unrelated"] = Second, ["agy.onboarding.lastLoginUsername"] = Third
+        }));
+        Check(AntigravityDesktop.ReadLoginHint(sample) == Third, "Read only the desktop's last-login field.");
+        var store = new FakeStore();
+        var desktop = new FakeDesktop();
+        string? hint = null;
+        var service = new GeminiAccountService(store, () => desktop, () => false,
+            GeminiQuotaStorage.ObserveStatuslineAccount, () => hint);
+        foreach (var email in new[] { First, Second, Third })
+        {
+            hint = email;
+            store.Write(Active, "antigravity", MakeCredential(email, "saved"));
+            Check(service.SynchronizeCurrent(email).Added, "Each login adds a different profile.");
+        }
+        var initial = service.SynchronizeCurrent();
+        Check(initial is { Added: false, CurrentEmail: Third, Accounts.Count: 3 }, "Repeat refresh preserves three accounts.");
+        var firstId = initial.Accounts.Single(a => a.Email == First).Id;
+        var thirdId = initial.Accounts.Single(a => a.Email == Third).Id;
+        var firstTarget = GeminiAccountService.ProfilePrefix + firstId;
+        var originalFirst = store.GetBytes(firstTarget).ToArray();
+        var now = BeijingClock.Now;
+        var snapshot = new GeminiRateLimitSnapshot(now, new(19.9, now.AddHours(4), now), new(73.2, now.AddDays(1), now));
+        var thirdQuota = new GeminiCliQuotaReadResult(GeminiCliQuotaReadStatus.Success, snapshot, Third);
+        Check(service.CommitQuotaRead(Third, thirdQuota) is null && GeminiRateLimitLog.ReadLastCliWeek(thirdId)?.UsedPercent == 73.2,
+            "Verified quota is written under the third identity.");
+
+        // Reproduce a desktop still reporting the third identity after the Windows slot changed to the first.
+        store.Write(Active, "antigravity", MakeCredential(First, "disputed"));
+        var disputed = service.SynchronizeCurrent();
+        Check(disputed.CurrentEmail is null && disputed.Login.DesktopConflict && disputed.Login.QueryEmail is null &&
+              service.ReadQuotaSession().AccountId == GeminiAccountService.UnavailableQuotaAccountId &&
+              store.GetBytes(firstTarget).AsSpan().SequenceEqual(originalFirst),
+            "A stale Windows label cannot claim the running desktop session or replace a saved profile.");
+        Check(service.CommitQuotaRead(First, thirdQuota with { AccountEmail = First }) is not null &&
+              GeminiRateLimitLog.ReadLastCliWeek(firstId) is null, "A conflicting desktop blocks even a matching CLI label.");
+        MustFail(() => service.SwitchAsync(firstId).GetAwaiter().GetResult());
+        Check(desktop.Stops == 0, "An unconfirmed session needs the warning before leaving it.");
+        desktop.DuringStop = () => hint = First;
+        service.SwitchAsync(firstId, allowUnconfirmed: true).GetAwaiter().GetResult();
+        Check(desktop.Stops == 1 && store.GetBytes(Active).AsSpan().SequenceEqual(originalFirst) &&
+              store.GetBytes(firstTarget).AsSpan().SequenceEqual(originalFirst),
+            "Reselecting the disputed Windows account actually restores the saved login without overwriting it.");
+        desktop.DuringStop = null;
+
+        Check(service.CommitQuotaRead(First, thirdQuota) is not null &&
+              service.ReadQuotaSession() is { Email: null, QueryEmail: First, CliConflict: not null } &&
+              GeminiRateLimitLog.ReadLastCliWeek(firstId) is null, "The third account's quota cannot be attributed to the first.");
+        store.Write(Active, "antigravity", MakeCredential(First, "cli-disputed"));
+        Check(service.SynchronizeCurrent().CurrentEmail is null && store.GetBytes(firstTarget).AsSpan().SequenceEqual(originalFirst),
+            "A CLI mismatch prevents profile replacement on refresh.");
+        var rows = MainWindow.ReadGeminiWeeklyAccounts(initial.Accounts, null, null, now, true, First);
+        Check(rows.Count == 3 && rows.All(row => !row.IsCurrent) && rows.Single(row => row.Email == First).Amount == "待核对",
+            "All three accounts remain visible without an incorrect current badge.");
+
+        var correct = thirdQuota with { AccountEmail = First, Snapshot = snapshot with { SevenDay = new(25, now.AddDays(3), now) } };
+        Check(service.CommitQuotaRead(First, correct) is null && service.ReadQuotaSession().Email == First,
+            "A fresh matching read recovers the account.");
+        Check(service.CommitQuotaRead(First, thirdQuota with { AccountEmail = null }) is not null &&
+              service.CommitQuotaRead(First, new(GeminiCliQuotaReadStatus.UnverifiedAccount)) is not null &&
+              GeminiRateLimitLog.ReadLastCliWeek(firstId)?.UsedPercent == 25, "Unverified readings cannot replace a verified balance.");
+
+        store.Write(Active, "antigravity", MakeCredential(Third, "new"));
+        hint = Third;
+        Check(service.CommitQuotaRead(First, correct) is not null && GeminiRateLimitLog.ReadLastCliWeek(thirdId)?.UsedPercent == 73.2,
+            "A login change during an outstanding read discards the result.");
+        MustFail(() => service.SynchronizeCurrent(First));
+        desktop.DuringStop = () => hint = First;
+        service.SwitchAsync(firstId).GetAwaiter().GetResult();
+        Check(service.ReadState() is { CurrentEmail: First, Accounts.Count: 3 }, "Third-to-first switch preserves all three profiles.");
     }
 
     private static void VerifyWindowsCredentialRoundTrip()
