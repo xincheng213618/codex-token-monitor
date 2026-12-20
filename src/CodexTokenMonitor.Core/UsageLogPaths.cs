@@ -6,7 +6,9 @@ internal static class UsageLogPaths
 
     internal static string? GetOverrideRoot(UsageSource source)
     {
-        return CurrentScope.Value is { } scope ? Path.Combine(scope.Root, source.ToString()) : null;
+        if (CurrentScope.Value is { } scope) return Path.Combine(scope.Root, source.ToString());
+        // Callbacks without the caller's ExecutionContext must still stay inside the isolated process.
+        return MonitorCachePaths.TestProcessRoot is { } root ? Path.Combine(root, "logs", source.ToString()) : null;
     }
 
     internal static string GetCodexHome()

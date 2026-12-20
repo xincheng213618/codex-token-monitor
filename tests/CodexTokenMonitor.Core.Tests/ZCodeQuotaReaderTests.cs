@@ -317,7 +317,7 @@ public sealed class ZCodeQuotaReaderTests
                     "bigmodel-individual-coding-plan", "acc_1", "GLM Coding Lite", null, "active",
                     null, null, Array.Empty<ZCodeQuotaBalance>()));
 
-            var snapshot = reader.ReadCurrent();
+            var snapshot = reader.ReadCurrentResult().Snapshot;
             Assert.NotNull(snapshot);
             Assert.Equal(2, snapshot!.Plans.Count);
             Assert.Equal("ZCode Weekend Build", snapshot.Plans[0].Name);
@@ -346,7 +346,7 @@ public sealed class ZCodeQuotaReaderTests
                 createHttpSender: () => new HttpClient(handler),
                 readCodingPlan: _ => null);
 
-            var snapshot = reader.ReadCurrent();
+            var snapshot = reader.ReadCurrentResult().Snapshot;
             Assert.NotNull(snapshot);
             Assert.Single(snapshot!.Plans);
         }
@@ -423,12 +423,12 @@ public sealed class ZCodeQuotaReaderTests
     }
 
     [Fact]
-    public void ReadCurrent_ThrowsImmediatelyWhenCancelled()
+    public void ReadCurrentResult_ThrowsImmediatelyWhenCancelled()
     {
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        Assert.Throws<OperationCanceledException>(() => ZCodeQuotaReader.Shared.ReadCurrent(cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => ZCodeQuotaReader.Shared.ReadCurrentResult(cancellation.Token));
     }
 
     [Fact]
@@ -444,7 +444,6 @@ public sealed class ZCodeQuotaReaderTests
 
         Assert.Null(result.Snapshot);
         Assert.Equal(ZCodeQuotaFailureKind.NotSignedIn, result.Failure!.Kind);
-        Assert.Null(reader.ReadCurrent());
     }
 
     [Fact]
@@ -554,21 +553,29 @@ public sealed class ZCodeQuotaReaderTests
         var credentialsPath = WriteTempCredentials();
         try
         {
-            var statuses = new Queue<HttpStatusCode>(new[] { HttpStatusCode.OK, HttpStatusCode.TooManyRequests });
+            var clock = new QuotaClock();
+            var statuses = new Queue<HttpStatusCode>([HttpStatusCode.OK, HttpStatusCode.TooManyRequests, HttpStatusCode.TooManyRequests]);
             using var handler = new StubHttpHandler(() => new HttpResponseMessage(statuses.Dequeue())
             {
                 Content = new StringContent(BalanceEnvelope)
             });
-            var reader = CreateReaderWithCredentials(handler, credentialsPath);
-
+            var reader = CreateReaderWithCredentials(handler, credentialsPath, clock);
             var first = reader.ReadCurrentResult();
-            reader.ResetCacheForTests();
-            var second = reader.ReadCurrentResult();
-
             Assert.NotNull(first.Snapshot);
-            Assert.Same(first.Snapshot, second.Snapshot);
+            clock.Now = clock.Now.AddMinutes(5).AddTicks(-1);
+            Assert.Equal(first.Snapshot, reader.ReadCurrentResult().Snapshot);
+            Assert.Equal(1, handler.CallCount);
+
+            clock.Now = clock.Now.AddTicks(1);
+            var second = reader.ReadCurrentResult();
+            Assert.Equal(first.Snapshot, second.Snapshot);
             Assert.Null(second.Failure);
             Assert.Equal(2, handler.CallCount);
+
+            clock.Now = first.Snapshot.SnapshotLocal.ToUniversalTime().AddMinutes(30).AddTicks(1);
+            var expired = reader.ReadCurrentResult();
+            Assert.Null(expired.Snapshot);
+            Assert.Equal(429, expired.Failure!.StatusCode);
         }
         finally
         {
@@ -612,7 +619,7 @@ public sealed class ZCodeQuotaReaderTests
     [InlineData(45, 45)]
     [InlineData(5, 30)]
     [InlineData(3600, 600)]
-    public void CacheDuration_RespectsServerRetryAfterWithFloorAndCap(int retryAfterSeconds, int expectedSeconds)
+    public void ReadCurrentResult_RespectsServerRetryAfterWithFloorAndCap(int retryAfterSeconds, int expectedSeconds)
     {
         var credentialsPath = WriteTempCredentials();
         try
@@ -623,14 +630,19 @@ public sealed class ZCodeQuotaReaderTests
                 response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(retryAfterSeconds));
                 return response;
             });
-            var reader = CreateReaderWithCredentials(handler, credentialsPath);
-
+            var clock = new QuotaClock();
+            var reader = CreateReaderWithCredentials(handler, credentialsPath, clock);
             var result = reader.ReadCurrentResult();
 
             Assert.Equal(ZCodeQuotaFailureKind.HttpError, result.Failure!.Kind);
             Assert.Equal(429, result.Failure.StatusCode);
             Assert.Equal(TimeSpan.FromSeconds(retryAfterSeconds), result.Failure.RetryAfter);
-            Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), reader.CacheDuration());
+            clock.Now = clock.Now.AddSeconds(expectedSeconds).AddTicks(-1);
+            Assert.Equal(429, reader.ReadCurrentResult().Failure!.StatusCode);
+            Assert.Equal(1, handler.CallCount);
+            clock.Now = clock.Now.AddTicks(1);
+            Assert.Equal(429, reader.ReadCurrentResult().Failure!.StatusCode);
+            Assert.Equal(2, handler.CallCount);
         }
         finally
         {
@@ -638,13 +650,21 @@ public sealed class ZCodeQuotaReaderTests
         }
     }
 
-    private static ZCodeQuotaReader CreateReaderWithCredentials(HttpMessageHandler handler, string credentialsPath)
+    private sealed class QuotaClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = SnapshotTime.ToUniversalTime();
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static ZCodeQuotaReader CreateReaderWithCredentials(HttpMessageHandler handler, string credentialsPath, TimeProvider? clock = null)
     {
         return new ZCodeQuotaReader(
             locateCredentialsFile: () => credentialsPath,
             locateDeviceMidFile: () => "device-mid",
             locateAppVersion: () => "3.12.3",
-            createHttpSender: () => new HttpClient(handler));
+            createHttpSender: () => new HttpClient(handler),
+            readCodingPlan: _ => null,
+            timeProvider: clock);
     }
 
     private static string WriteTempCredentials()

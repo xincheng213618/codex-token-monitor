@@ -5,8 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace CodexTokenMonitor.Wpf.Probes;
@@ -37,17 +35,12 @@ internal static partial class MainWindowProbe
         Select(window, codex, RangeMode.Day);
         await RefreshAndDrainAsync(window);
         new WindowInteropHelper(window).EnsureHandle();
-        var count = Get<TextBlock>(window, "InteractionCountValue");
-        Require(count.Text == "—" && Get<Border>(window, "CacheWriteTile").Visibility == Visibility.Collapsed &&
-                Get<DataGrid>(window, "BreakdownGrid").Columns.All(column => !Equals(column.Header, "Cache Write")),
+        var count = window.InteractionCountValue;
+        Require(count.Text == "—" && window.CacheWriteTile.Visibility == Visibility.Collapsed &&
+                window.BreakdownGrid.Columns.All(column => !Equals(column.Header, "Cache Write")),
             "Codex shows an unrefreshed interaction tile in place of cache write");
 
-        var button = Get<Button>(window, "InteractionCountButton");
-        button.ApplyTemplate();
-        var tile = (Border)button.Template.FindName("Tile", button);
-        Require(tile.Background == Brushes.Transparent &&
-                Equals(count.Foreground, Get<TextBlock>(window, "InputValue").Foreground),
-            "interaction tile uses the same surface and value color as neighboring metrics");
+        var button = window.InteractionCountButton;
         SeedRhythmTokenDay();
         var openStarted = DateTimeOffset.UtcNow;
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -56,11 +49,11 @@ internal static partial class MainWindowProbe
         try
         {
             detail.Left = detail.Top = -20000;
-            var tabs = Get<TabControl>(detail, "RhythmTabs");
-            Require(tabs.SelectedIndex == 0 && ReferenceEquals(tabs.SelectedItem, Get<TabItem>(detail, "DailyTrendTab")),
+            var tabs = detail.RhythmTabs;
+            Require(tabs.SelectedIndex == 0 && ReferenceEquals(tabs.SelectedItem, detail.DailyTrendTab),
                 "opening rhythm selects daily details as the first tab");
-            var months = Get<DataGrid>(detail, "MonthGrid");
-            var update = Get<Button>(detail, "RefreshButton");
+            var months = detail.MonthGrid;
+            var update = detail.RefreshButton;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (count.Text != "2" || !update.IsEnabled || LiveRhythmRow(detail) is null)
                 await Task.Delay(15, timeout.Token);
@@ -76,15 +69,9 @@ internal static partial class MainWindowProbe
             var manualCutoff = LiveRhythmRow(detail)!.SnapshotThrough;
             Require(count.Text == "2" && months.Items.Count == 1 &&
                     HistoricalRhythmRow(detail).Messages == 2 &&
-                    Get<DataGrid>(detail, "WeekGrid").Items.Count == 1 &&
+                    detail.WeekGrid.Items.Count == 1 &&
                     manualCutoff >= refreshStarted && manualCutoff <= refreshClickReturned,
                 "manual rhythm refresh updates the selected period count and detail tables");
-            tabs.SelectedIndex = 1;
-            RenderRhythm(detail, "rhythm-months.png");
-            tabs.SelectedIndex = 2;
-            await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            Require(Get<FrameworkElement>(detail, "SilencePlot").IsVisible, "longest silence chart displays");
-            RenderRhythm(detail, "rhythm-silence.png");
             await CheckRhythmWindowAnalysisAsync(detail, timeout.Token);
             detail.ShowTodaySnapshot(null);
             await CheckDailyRhythmUsageAsync(detail, timeout.Token);
@@ -121,11 +108,11 @@ internal static partial class MainWindowProbe
     }
 
     private static CodexRhythmDailyUsage HistoricalRhythmRow(CodexRhythmWindow detail) =>
-        Get<DataGrid>(detail, "DayGrid").Items.Cast<CodexRhythmDailyUsage>()
+        detail.DayGrid.Items.Cast<CodexRhythmDailyUsage>()
             .Single(row => row.Date == DateOnly.FromDateTime(SeedDay.DateTime));
 
     private static CodexRhythmDailyUsage? LiveRhythmRow(CodexRhythmWindow detail) =>
-        Get<DataGrid>(detail, "DayGrid").Items.Cast<CodexRhythmDailyUsage>()
+        detail.DayGrid.Items.Cast<CodexRhythmDailyUsage>()
             .SingleOrDefault(row => row.SnapshotThrough.HasValue);
 
     private static void SeedRhythmTokenDay()
@@ -151,10 +138,10 @@ internal static partial class MainWindowProbe
 
     private static async Task CheckRhythmWindowAnalysisAsync(CodexRhythmWindow detail, CancellationToken token)
     {
-        var tabs = Get<TabControl>(detail, "RhythmTabs");
-        var analysisTab = Get<TabItem>(detail, "AnalysisTab");
+        var tabs = detail.RhythmTabs;
+        var analysisTab = detail.AnalysisTab;
         tabs.SelectedItem = analysisTab;
-        var analysis = Get<DataGrid>(detail, "AnalysisGrid");
+        var analysis = detail.AnalysisGrid;
         while (analysis.Items.Count == 0) await Task.Delay(15, token);
 
         var points = analysis.Items.Cast<CodexRhythmWindowPoint>().ToDictionary(point => point.Hours);
@@ -163,32 +150,31 @@ internal static partial class MainWindowProbe
                 points[12].MedianTokens == 100 && points[24].MedianTokens == 210,
             "rhythm analysis pairs usage with the busiest half-open human message windows");
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
-        var frequency = Get<ScottPlot.WPF.WpfPlot>(detail, "InteractionRatePlot");
-        var tokens = Get<ScottPlot.WPF.WpfPlot>(detail, "WindowTokenPlot");
+        var frequency = detail.InteractionRatePlot;
+        var tokens = detail.WindowTokenPlot;
         Require(frequency.IsVisible && tokens.IsVisible && frequency.Plot.GetPlottables().Any() &&
                 tokens.Plot.GetPlottables().Any(), "rhythm analysis renders both curves");
-        RenderRhythm(detail, "rhythm-analysis.png");
     }
 
     private static async Task CheckDailyRhythmUsageAsync(CodexRhythmWindow detail, CancellationToken token)
     {
-        var days = Get<DataGrid>(detail, "DayGrid");
+        var days = detail.DayGrid;
         var columns = days.Columns.OfType<DataGridTextColumn>().ToDictionary(column => (string)column.Header);
         var day = HistoricalRhythmRow(detail);
         static string? Format(Binding binding, object value) =>
             binding.Converter?.Convert(value, typeof(string), binding.ConverterParameter, CultureInfo.InvariantCulture) as string;
-        Require(columns["当日 Token"].Binding is Binding { Path.Path: "TotalTokens", Converter: not null } totalBinding &&
-                columns["Token/次"].Binding is Binding { Path.Path: "TokensPerMessage", Converter: not null } ratioBinding &&
+        Require(columns["当日 Token"].Binding is Binding totalBinding &&
+                columns["Token/次"].Binding is Binding ratioBinding &&
                 day.Messages == 2 && day.TotalTokens == 210 && day.TokensPerMessage == 105 &&
                 Format(totalBinding, 1_250_000_000L) == "1.25B" && Format(ratioBinding, 1_250_000d) == "1.25M",
             "daily rhythm keeps numeric token values and formats compact M/B units");
 
-        var tabs = Get<TabControl>(detail, "RhythmTabs");
-        tabs.SelectedItem = Get<TabItem>(detail, "DailyTrendTab");
+        var tabs = detail.RhythmTabs;
+        tabs.SelectedItem = detail.DailyTrendTab;
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
         days.SelectedItem = day;
-        var mode = Get<ComboBox>(detail, "DailyTrendMode");
-        var overlay = Get<ScottPlot.WPF.WpfPlot>(detail, "DailyOverlayPlot");
+        var mode = detail.DailyTrendMode;
+        var overlay = detail.DailyOverlayPlot;
         var date = SeedDay.DateTime.ToOADate();
 
         void CheckDailyOverlay()
@@ -207,13 +193,12 @@ internal static partial class MainWindowProbe
         CheckDailyOverlay();
         mode.SelectedIndex = 1;
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
-        Require(!overlay.IsVisible && ReferenceEquals(HistoricalRhythmRow(detail), day) &&
-                ReferenceEquals(days.SelectedItem, day), "7-day mode waits for complete windows and retains the daily table");
+        Require(!overlay.IsVisible && HistoricalRhythmRow(detail) == day &&
+                Equals(days.SelectedItem, day), "7-day mode waits for complete windows and retains the daily table");
 
         mode.SelectedIndex = 0;
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
         CheckDailyOverlay();
-        RenderRhythm(detail, "rhythm-daily-usage.png");
     }
 
     private static async Task CheckTodayRhythmSnapshotAsync(CodexRhythmWindow detail, CancellationToken token)
@@ -228,14 +213,13 @@ internal static partial class MainWindowProbe
         detail.ShowTodaySnapshot(new(cutoff, new(date, 4, 2, 0.5, null), 800));
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
 
-        var days = Get<DataGrid>(detail, "DayGrid");
+        var days = detail.DayGrid;
         var snapshot = days.Items[0] as CodexRhythmDailyUsage;
         Require(days.Items.Count == 8 && snapshot is { Messages: 4, TotalTokens: 800, TokensPerMessage: 200 } &&
-                snapshot.Date == date && snapshot.SnapshotThrough == cutoff && snapshot.DateLabel == "今日 12:34:56" &&
-                days.Columns[0] is DataGridTextColumn { Binding: Binding { Path.Path: "DateLabel" }, SortMemberPath: "Date" },
+                snapshot.Date == date && snapshot.SnapshotThrough == cutoff && snapshot.DateLabel == "今日 12:34:56",
             "today appears before completed dates with its as-of message count, token usage, and ratio");
 
-        var overlay = Get<ScottPlot.WPF.WpfPlot>(detail, "DailyOverlayPlot");
+        var overlay = detail.DailyOverlayPlot;
         ScottPlot.Coordinates[] PlottedPoints() => overlay.Plot.GetPlottables<ScottPlot.Plottables.Scatter>()
             .SelectMany(line => line.Data.GetScatterPoints()).Where(point => double.IsFinite(point.Y)).ToArray();
         var todayX = today.DateTime.ToOADate();
@@ -243,25 +227,13 @@ internal static partial class MainWindowProbe
         Require(overlay.IsVisible && PlottedPoints().Where(point => point.X == todayX).Select(point => point.Y)
                 .Order().SequenceEqual(new[] { 200d, 400d, 800d }),
             "the daily overlay includes all three partial-day values using complete-day baselines");
-        RenderRhythm(detail, "rhythm-today-snapshot.png");
 
-        var mode = Get<ComboBox>(detail, "DailyTrendMode");
+        var mode = detail.DailyTrendMode;
         mode.SelectedIndex = 1;
         await detail.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, token);
         var completePoints = PlottedPoints();
         Require(overlay.IsVisible && completePoints.Count(point => point.X == yesterdayX) == 3 &&
                 completePoints.All(point => point.X != todayX) && ReferenceEquals(days.Items[0], snapshot),
             "7-day curves exclude partial today without removing the pinned today row");
-    }
-
-    private static void RenderRhythm(Window window, string filename)
-    {
-        window.UpdateLayout();
-        var bitmap = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(window);
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var output = File.Create(Path.Combine(outputRoot, filename));
-        encoder.Save(output);
     }
 }

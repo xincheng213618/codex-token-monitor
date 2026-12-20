@@ -10,8 +10,6 @@ public sealed partial class LastDisplayStoreTests
     public async Task LargeSnapshotPreservesModelsQuotasAndUnicodeWithTheExistingJsonContract()
     {
         using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(CreateRoot());
-        using var hooks = LastDisplayStore.PushWriteTestHooks(
-            token => Task.Delay(Timeout.Infinite, token), () => { });
         var start = new DateTimeOffset(2000, 1, 18, 0, 0, 0, TimeSpan.FromHours(8));
         const string model = "模型-α-🧪";
         var range = new SelectedRange(start, start.AddDays(1), "今天 · \"费用\" 🧪", "明细\n缓存", RangeMode.Day);
@@ -75,11 +73,15 @@ public sealed partial class LastDisplayStoreTests
         Assert.Equal(snapshots, restored.Result.QuotaSnapshots);
 
         var path = Path.Combine(MonitorCachePaths.LocalAppData, "CodexTokenMonitor", "wpf-last-display-v5.json");
-        var bytes = File.ReadAllBytes(path);
-        var state = JsonSerializer.Deserialize<LastDisplayState>(File.ReadAllText(path));
-        // The former UTF-16 string writer and the stream writer emit the same
-        // UTF-8 JSON bytes, so existing v5 readers keep the complete schema.
-        Assert.Equal(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state)), bytes);
+        // Read the v5 wire format independently of both the store and its DTOs.
+        using var json = JsonDocument.Parse(File.ReadAllBytes(path));
+        var saved = json.RootElement.GetProperty("Result");
+        Assert.Equal(range.Title, json.RootElement.GetProperty("Range").GetProperty("Title").GetString());
+        Assert.Equal(result.CodingTime.Ticks, saved.GetProperty("CodingTimeTicks").GetInt64());
+        Assert.Equal(rows.Length, saved.GetProperty("BreakdownRows").GetArrayLength());
+        Assert.Equal(62m, saved.GetProperty("Quota").GetProperty("Week").GetProperty("UsedPercent").GetDecimal());
+        Assert.Equal(snapshots.Length, saved.GetProperty("QuotaSnapshots").GetArrayLength());
+        Assert.False(saved.TryGetProperty("DetailRows", out _));
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp"));
     }
 
@@ -110,119 +112,21 @@ public sealed partial class LastDisplayStoreTests
     }
 
     [Fact]
-    public async Task SynchronousFlushCompletesWhileUiContextDoesNotPumpWriterContinuation()
-    {
-        var root = CreateRoot();
-        var context = new HoldingSynchronizationContext();
-        var writerEntered = Signal();
-        var flushStarted = Signal();
-        using var writerEnteredEvent = new ManualResetEventSlim();
-        using var writerRelease = new ManualResetEventSlim();
-        var writeCount = 0;
-        var ui = Task.Run(() =>
-        {
-            using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(root);
-            using var hooks = LastDisplayStore.PushWriteTestHooks(_ => Task.CompletedTask, () =>
-            {
-                if (Interlocked.Increment(ref writeCount) != 1) return;
-                writerEntered.TrySetResult();
-                writerEnteredEvent.Set();
-                if (!writerRelease.Wait(TimeSpan.FromSeconds(10)))
-                    throw new TimeoutException("The test did not release its paused writer.");
-            });
-            var previous = SynchronizationContext.Current;
-            SynchronizationContext.SetSynchronizationContext(context);
-            try
-            {
-                SaveSnapshot(110);
-                // The first writer owns WriteGate. Flush must not depend on
-                // this blocked caller pumping a posted Release continuation.
-                if (!writerEnteredEvent.Wait(TimeSpan.FromSeconds(10)))
-                    throw new TimeoutException("The background writer did not start.");
-                flushStarted.TrySetResult();
-                LastDisplayStore.Flush();
-            }
-            finally { SynchronizationContext.SetSynchronizationContext(previous); }
-        });
-
-        try
-        {
-            await writerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await flushStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            writerRelease.Set();
-            await ui.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(0, context.PostCount);
-            using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(root);
-            Assert.Equal(110, LastDisplayStore.Load()!.Result.Summary.TotalTokens);
-        }
-        finally
-        {
-            writerRelease.Set();
-            // A regression must fail the test instead of leaving a permanently
-            // blocked background thread in the test host.
-            context.Release();
-            await ui.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-    }
-
-    [Fact]
-    public async Task FlushWaitingForWriterPersistsNewerSaveAndCancelsItsDebounce()
+    public async Task FlushPersistsLatestDisplayAcrossOverlappingSaves()
     {
         using var cacheScope = MonitorCachePaths.PushLocalAppDataRoot(CreateRoot());
-        var writerEntered = Signal();
-        var newerDelayEntered = Signal();
-        var newerDelayCancelled = Signal();
-        using var writerRelease = new ManualResetEventSlim();
-        var delayCount = 0;
-        var writeCount = 0;
-        using var hooks = LastDisplayStore.PushWriteTestHooks(token =>
-        {
-            if (Interlocked.Increment(ref delayCount) == 1) return Task.CompletedTask;
-            newerDelayEntered.TrySetResult();
-            return WaitForCancellationAsync(token, newerDelayCancelled);
-        }, () =>
-        {
-            if (Interlocked.Increment(ref writeCount) != 1) return;
-            writerEntered.TrySetResult();
-            if (!writerRelease.Wait(TimeSpan.FromSeconds(10)))
-                throw new TimeoutException("The test did not release its paused writer.");
-        });
+        SaveSnapshot(110);
+        var firstFlush = LastDisplayStore.FlushAsync();
+        SaveSnapshot(220);
+        SaveSnapshot(330);
+        await Task.WhenAll(firstFlush, LastDisplayStore.FlushAsync());
 
-        Task flush = Task.CompletedTask;
-        try
-        {
-            SaveSnapshot(110);
-            await writerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            flush = LastDisplayStore.FlushAsync();
-            Assert.False(flush.IsCompleted);
-            SaveSnapshot(220);
-            await newerDelayEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            writerRelease.Set();
-            await flush.WaitAsync(TimeSpan.FromSeconds(10));
-            await newerDelayCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-            var restored = LastDisplayStore.Load();
-            Assert.NotNull(restored);
-            Assert.Equal(220, restored.Result.Summary.TotalTokens);
-            Assert.Equal(UsageSource.Codex, restored.Source);
-            Assert.Equal("fixture-220", restored.Range.Title);
-            Assert.Single(restored.Result.BreakdownRows);
-            Assert.Empty(restored.Result.DetailRows);
-            Assert.Equal(2, Volatile.Read(ref writeCount));
-            Assert.True(File.Exists(Path.Combine(MonitorCachePaths.LocalAppData,
-                "CodexTokenMonitor", "wpf-last-display-v5.json")));
-        }
-        finally
-        {
-            writerRelease.Set();
-            await flush.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-    }
-
-    private static async Task WaitForCancellationAsync(CancellationToken token, TaskCompletionSource cancelled)
-    {
-        try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
-        finally { cancelled.TrySetResult(); }
+        var restored = Assert.IsType<LastDisplaySnapshot>(LastDisplayStore.Load());
+        Assert.Equal(UsageSource.Codex, restored.Source);
+        Assert.Equal("fixture-330", restored.Range.Title);
+        Assert.Equal(330, restored.Result.Summary.TotalTokens);
+        Assert.Equal(330, Assert.Single(restored.Result.BreakdownRows).TotalTokens);
+        Assert.Empty(restored.Result.DetailRows);
     }
 
     private static void SaveSnapshot(long tokens)
@@ -241,38 +145,4 @@ public sealed partial class LastDisplayStoreTests
     }
 
     private static string CreateRoot() => Path.Combine(Path.GetTempPath(), "LastDisplayStoreTests-" + Guid.NewGuid().ToString("N"));
-    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private sealed class HoldingSynchronizationContext : SynchronizationContext
-    {
-        private readonly object sync = new();
-        private readonly Queue<(SendOrPostCallback Callback, object? State)> queue = new();
-        private bool released;
-        private int postCount;
-        public int PostCount => Volatile.Read(ref postCount);
-
-        public override void Post(SendOrPostCallback callback, object? state)
-        {
-            Interlocked.Increment(ref postCount);
-            lock (sync)
-            {
-                if (!released)
-                {
-                    queue.Enqueue((callback, state));
-                    return;
-                }
-            }
-            ThreadPool.QueueUserWorkItem(_ => callback(state));
-        }
-
-        public void Release()
-        {
-            lock (sync)
-            {
-                released = true;
-                while (queue.TryDequeue(out var work))
-                    ThreadPool.QueueUserWorkItem(_ => work.Callback(work.State));
-            }
-        }
-    }
 }

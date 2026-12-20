@@ -3,8 +3,6 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CodexTokenMonitor;
 using Microsoft.Data.Sqlite;
@@ -16,7 +14,7 @@ internal static class SpeedProbe
     internal static void Run(string output)
     {
         var isolated = Path.Combine(output, "isolated-" + Guid.NewGuid().ToString("N"));
-        using var caches = MonitorCachePaths.PushLocalAppDataRoot(isolated);
+        MonitorCachePaths.TestProcessRoot = isolated;
         using var logs = UsageLogPaths.PushRoot(Path.Combine(isolated, "logs"));
         var results = new List<object>();
         var windows = new List<Window>();
@@ -73,15 +71,12 @@ internal static class SpeedProbe
                 await Dispatcher.Yield(DispatcherPriority.Background); responsive = true;
                 await read.WaitAsync(TimeSpan.FromSeconds(15));
                 Require(window.LastSnapshot is { Requests: 12, MeasuredRequests: 12, EstimatedShare: 1 }, "live sample bypasses held usage gate");
-                Require(((TextBlock)window.FindName("LiveValue")).Text != "—", "live label populated");
-                Require(((DataGrid)window.FindName("ModelGrid")).Items.Count == 1, "model table populated");
+                Require(window.View.LiveValue.Text != "—", "live label populated");
+                Require(window.View.ModelGrid.Items.Count == 1, "model table populated");
                 results.Add(new { check = "independent-live-sampling", sharedGateHeld = true, dispatcherResponsive = responsive,
                     requests = window.LastSnapshot!.Requests });
             }
             finally { runtime.SharedIoGate.Release(); }
-            await RenderAsync(window, "speed-analysis.png");
-            window.Width = window.MinWidth; window.Height = window.MinHeight;
-            await RenderAsync(window, "speed-analysis-narrow.png");
             var estimated = window.LastSnapshot!.Live;
             File.AppendAllText(path, Usage(300, "corrected", 100));
             await window.RefreshAsync();
@@ -93,15 +88,14 @@ internal static class SpeedProbe
             var empty = new AgentSpeedWindow(new AgentSpeedMonitor(emptyHome), () => now, autoPoll: false);
             windows.Add(empty); empty.Show(); await empty.RefreshAsync();
             Require(empty.LastSnapshot is { Requests: 0, Average: null }, "empty logs show unknown average");
-            await RenderAsync(empty, "speed-analysis-empty.png");
             var missing = new AgentSpeedEngine();
             missing.Add(new("missing", "a", "unknown", null, now, 800, 0));
             empty.Apply(missing.Snapshot(now, day));
-            Require(((TextBlock)empty.FindName("LastText")).Text.Contains("缺少有效耗时"), "missing start is not presented as measured");
+            Require(empty.View.LastText.Text.Contains("缺少有效耗时"), "missing start is not presented as measured");
             results.Add(new { check = "empty-and-missing-timing", emptyRequests = 0, missingTimingExcluded = true });
 
             SeedOtherSources();
-            var sourceBox = (ComboBox)window.FindName("SourceBox"); var metricBox = (ComboBox)window.FindName("MetricBox");
+            var sourceBox = window.View.SourceBox; var metricBox = window.View.MetricBox;
             var otherSources = UsageSourceRegistry.All.Where(source => source.Source != UsageSource.Codex).ToArray();
             foreach (var source in otherSources)
             {
@@ -116,7 +110,6 @@ internal static class SpeedProbe
             metricBox.SelectedIndex = 1;
             await WaitAsync(() => window.LastSnapshot?.Metric == AgentSpeedMetric.TotalThroughput, "metric switch");
             Require(window.LastSnapshot!.MeasuredPeak > 0 && window.LastSnapshot.Average > 0, "throughput and measured peak are populated");
-            await RenderAsync(window, "speed-all-sources.png");
             results.Add(new { check = "source-metric-and-peak", sources = totalModels, requests = totalRequests,
                 modeDistinguished = true, totalThroughput = true });
 
@@ -131,7 +124,6 @@ internal static class SpeedProbe
             var csv = AgentSpeedHistoryCsv.Build(history.VisibleRows);
             File.WriteAllText(Path.Combine(output, "speed-history.csv"), csv);
             Require(csv.Contains("ZCode") && csv.Contains("Qoder") && csv.Contains("Gemini"), "history CSV includes other sources");
-            await RenderAsync(history, "speed-history.png");
             File.Delete(path); await history.IndexAsync();
             Require(history.VisibleRows.Sum(row => row.Requests) == totalRequests, "deleted logs retain persisted history");
             results.Add(new { check = "history-index-and-export", sharedGateHeld = true, persistedAfterDeletion = true, rows = history.VisibleRows.Count });
@@ -142,7 +134,6 @@ internal static class SpeedProbe
             var oldRows = repair.VisibleRows; var corrupt = System.Text.Encoding.UTF8.GetBytes("corrupt speed history fixture");
             File.WriteAllBytes(repairStore.Path, corrupt); await repair.RefreshRowsAsync();
             Require(ReferenceEquals(oldRows, repair.VisibleRows) && File.ReadAllBytes(repairStore.Path).SequenceEqual(corrupt), "corruption preserves rows and original bytes");
-            await RenderAsync(repair, "speed-history-failure.png");
             await repair.IndexAsync(repair: true);
             var backup = Directory.GetFiles(isolated, "repair-history.sqlite3.backup-*").Single(file => !file.EndsWith("-wal") && !file.EndsWith("-shm"));
             Require(File.ReadAllBytes(backup).SequenceEqual(corrupt) && repair.VisibleRows.Sum(row => row.Requests) == otherSources.Length,
@@ -199,15 +190,6 @@ internal static class SpeedProbe
             while (!condition()) { if (watch.Elapsed > TimeSpan.FromSeconds(15)) throw new TimeoutException(name); await Task.Delay(20); }
         }
 
-        async Task RenderAsync(Window window, string name)
-        {
-            await Dispatcher.Yield(DispatcherPriority.ContextIdle); window.UpdateLayout();
-            var width = (int)Math.Ceiling(window.ActualWidth); var height = (int)Math.Ceiling(window.ActualHeight);
-            var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32); image.Render(window);
-            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(image));
-            var path = Path.Combine(output, name); using var stream = File.Create(path); encoder.Save(stream);
-            results.Add(new { check = "render", path, width, height });
-        }
     }
 
     private static void Require(bool condition, string message)

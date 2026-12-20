@@ -45,7 +45,7 @@ internal sealed class ZCodeResetCreditReader
     private readonly object syncRoot = new();
     private readonly Func<string> locateCredentialsFile;
     private readonly Func<HttpMessageInvoker> createHttpSender;
-    private readonly TimeSpan requestTimeout;
+    internal TimeSpan RequestTimeout { get; }
     private static readonly TimeSpan SuccessCacheDuration = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FailureCacheDuration = TimeSpan.FromSeconds(30);
     private HttpMessageInvoker? cachedHttpSender;
@@ -62,18 +62,8 @@ internal sealed class ZCodeResetCreditReader
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         }));
-        this.requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+        RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
     }
-
-    /// <summary>
-    /// A property on purpose: the <see cref="Shared"/> singleton is initialized
-    /// before the other static fields of this type, so a static readonly field
-    /// here would be captured as TimeSpan.Zero by that first construction.
-    /// </summary>
-    private static TimeSpan DefaultRequestTimeout => TimeSpan.FromSeconds(15);
-
-    /// <summary>Effective per-request timeout, surfaced for tests and diagnostics.</summary>
-    internal TimeSpan RequestTimeout => requestTimeout;
 
     public ZCodeResetCreditStatus? ReadCurrent(CancellationToken cancellationToken = default)
     {
@@ -93,16 +83,6 @@ internal sealed class ZCodeResetCreditReader
         }
     }
 
-    /// <summary>Forgets the cached attempt so the next read hits the network again.</summary>
-    internal void ResetCacheForTests()
-    {
-        lock (syncRoot)
-        {
-            lastAttemptUtc = DateTimeOffset.MinValue;
-            cachedStatus = null;
-        }
-    }
-
     private ZCodeResetCreditStatus? ReadCurrentUncached(CancellationToken cancellationToken)
     {
         try
@@ -119,7 +99,7 @@ internal sealed class ZCodeResetCreditReader
             request.Headers.TryAddWithoutValidation("Bigmodel-Target-Type", "PERSONAL");
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(requestTimeout);
+            timeoutCts.CancelAfter(RequestTimeout);
             using var response = GetHttpSender()
                 .SendAsync(request, timeoutCts.Token)
                 .GetAwaiter()

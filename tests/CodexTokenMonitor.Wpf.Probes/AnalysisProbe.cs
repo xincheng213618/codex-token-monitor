@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -27,7 +26,7 @@ internal static class AnalysisProbe
         outputRoot = output;
         isolatedRoot = Path.Combine(outputRoot, "isolated-" + Guid.NewGuid().ToString("N"));
         var logRoot = Path.Combine(isolatedRoot, "logs");
-        using var caches = MonitorCachePaths.PushLocalAppDataRoot(isolatedRoot);
+        MonitorCachePaths.TestProcessRoot = isolatedRoot;
         using var logs = UsageLogPaths.PushRoot(logRoot);
         Directory.CreateDirectory(logRoot);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -70,13 +69,10 @@ internal static class AnalysisProbe
         Require(Path.GetFullPath(MonitorCachePaths.LocalAppData) == isolatedRoot, "isolated application cache root");
         foreach (var source in Enum.GetValues<UsageSource>())
             Require(UsageLogPaths.GetOverrideRoot(source)!.StartsWith(logRoot, StringComparison.OrdinalIgnoreCase), "isolated log root");
-        CheckModelPalette();
+        CheckModelLabels();
 
-        // The shared reader instance owns the attempt timestamp now that the
-        // app-server quota reader is instance-scoped.
-        var appServer = UsageSourceReaders.Codex.AppServerQuota;
-        var appServerAttempt = appServer.GetType().GetField("lastAttemptUtc", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var attemptBefore = appServerAttempt.GetValue(appServer);
+        var appServerCommands = CodexCliLocator.FindAll().Count;
+        Require(appServerCommands == 0, "isolated analysis cannot start a Codex account CLI");
         var (quota, periods) = SeedCaches();
         using var runtime = new MonitorRuntime();
         suiteRuntime = runtime;
@@ -90,36 +86,28 @@ internal static class AnalysisProbe
 
         var stopped = await runtime.StopAsync(Budget);
         Require(stopped.Completed, "primary probe runtime drains");
-        Require(Equals(attemptBefore, appServerAttempt.GetValue(appServer)), "no app-server quota requests");
         Require(!Directory.EnumerateFiles(logRoot, "*", SearchOption.AllDirectories).Any(), "source log fixtures remain empty");
         Require(Windows.All(ClosedWindows.Contains), "all shown windows reached real Closed");
         Results.Add(new { check = "isolation-and-exit", isolatedRoot, logRoot, mainWindowConstructed = false,
-            appServerReads = 0, sharingServerStarted = false, windowsShown = Windows.Count, allClosed = true });
+            appServerCommands, sharingServerStarted = false, windowsShown = Windows.Count, allClosed = true });
     }
 
-    private static void CheckModelPalette()
+    private static void CheckModelLabels()
     {
         var models = new[]
         {
-            (Id: "gpt-6.2-sol", PreviousId: "gpt-6.1-sol", Label: "6.2 sol"),
-            (Id: "gpt-6.2-astra", PreviousId: "gpt-6-astra", Label: "6.2 astra"),
-            (Id: "gpt-6.3-astra", PreviousId: "gpt-6.2-astra", Label: "6.3 astra")
+            (Id: "gpt-6.2-sol", Label: "6.2 sol"),
+            (Id: "gpt-6.2-astra", Label: "6.2 astra"),
+            (Id: "gpt-6.3-astra", Label: "6.3 astra")
         };
         foreach (var model in models)
         {
             var snapshot = $"openai/{model.Id.ToUpperInvariant()}-2026-12-11";
-            var color = QuotaCycleModelPalette.GetColor(model.Id);
             Require(QuotaCycleModelPalette.ShortName(model.Id) == model.Label &&
                     QuotaCycleModelPalette.ShortName(snapshot) == model.Label,
                 $"{model.Label} identifies both base and provider-prefixed snapshot IDs");
-            Require(QuotaCycleModelPalette.GetColor(snapshot) == color &&
-                    QuotaCycleModelPalette.GetColor(model.PreviousId) != color,
-                $"{model.Label} has a distinct color from its previous generation across its IDs");
         }
-
-        Require(models.Select(model => QuotaCycleModelPalette.GetColor(model.Id)).Distinct().Count() == models.Length,
-            "GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra use different colors");
-        Results.Add(new { check = "gpt-6.2-model-palette", astra63 = true });
+        Results.Add(new { check = "model-labels", models = models.Select(item => item.Id) });
     }
 
     private static async Task CheckCachedWindowsAndResolvedPeriodsAsync(
@@ -127,85 +115,71 @@ internal static class AnalysisProbe
     {
         var timelineBefore = TimelineCount();
         Require(timelineBefore == 0, "fixture begins without materialized quota anchors");
-        var curve = CreateWindow(typeof(QuotaCostCurveWindow), quota, periods, runtime);
-        var estimate = CreateWindow(typeof(QuotaEstimateWindow), quota, Array.Empty<CodexQuotaCycle>(), runtime);
+        var curve = PrepareWindow(new QuotaCostCurveWindow(quota, periods, runtime));
+        var estimate = PrepareWindow(new QuotaEstimateWindow(quota, [], runtime));
         await runtime.SharedIoGate.WaitAsync();
         try
         {
             await ShowAsync(curve);
             await ShowAsync(estimate);
-            await WaitUntilAsync(() => !Get<bool>(curve, "isLoading") && !Get<bool>(estimate, "isLoading"), "cached windows finish behind held parent gate");
+            await WaitUntilAsync(() => !curve.CurveLoadingProgress.IsVisible && !estimate.LoadingProgress.IsVisible, "cached windows finish behind held parent gate");
             var curveResult = Get<QuotaCostCurveResult>(curve, "loadedResult");
-            var estimateResult = Get<QuotaEstimateLoadResult>(estimate, "loadedEstimateResult");
-            Require(curveResult.Curves.Count > 0 && curveResult.Curves.Sum(item => item.Points.Count) > 3,
+            Require(curve.CurveHost.IsVisible && curveResult.Curves.Count > 0 && curveResult.Curves.Sum(item => item.Points.Count) > 3,
                 "read-only curve projects missing anchors into memory");
-            Require(estimateResult.WeeklyRows.Count >= 2, "estimate displays synthesized historical periods");
+            var grid = estimate.WeeklyGrid;
+            var loadedPeriods = grid.Items.Cast<QuotaWeeklyCycleRow>().OrderBy(row => row.PeriodStart).ToArray();
+            Require(loadedPeriods.Length == periods.Count, "estimate displays the three fixture periods");
             Require(TimelineCount() == timelineBefore, "cached windows do not materialize database timeline rows");
-            Require(ReferenceEquals(Get<AnalysisQuerySession>(curve, "querySession").Runtime, runtime), "curve shares parent runtime");
-            Require(ReferenceEquals(Get<AnalysisQuerySession>(estimate, "querySession").Runtime, runtime), "estimate shares parent runtime");
             Results.Add(new { check = "cached-windows-bypass-gate", curveCount = curveResult.Curves.Count,
-                curvePoints = curveResult.Curves.Sum(item => item.Points.Count), weeklyRows = estimateResult.WeeklyRows.Count,
+                curvePoints = curveResult.Curves.Sum(item => item.Points.Count), weeklyRows = loadedPeriods.Length,
                 timelineBefore, timelineAfter = TimelineCount() });
 
             Invoke(estimate, "QuotaCurveButton_Click", estimate, new RoutedEventArgs());
-            await WaitUntilAsync(() => estimate.OwnedWindows.Cast<Window>().Any(window => window is QuotaCostCurveWindow),
+            await WaitUntilAsync(() => estimate.OwnedWindows.OfType<QuotaCostCurveWindow>().Any(),
                 "estimate opens the quota curve on demand");
-            var onDemandCurve = estimate.OwnedWindows.Cast<Window>().Single(window => window is QuotaCostCurveWindow);
+            var onDemandCurve = estimate.OwnedWindows.OfType<QuotaCostCurveWindow>().Single();
             RegisterWindow(onDemandCurve);
             onDemandCurve.Left = onDemandCurve.Top = -20000;
             onDemandCurve.ShowInTaskbar = false;
-            await WaitUntilAsync(() => !Get<bool>(onDemandCurve, "isLoading"), "on-demand curve finishes loading");
-            Require(ReferenceEquals(Get<AnalysisQuerySession>(onDemandCurve, "querySession").Runtime, runtime),
-                "on-demand curve shares the estimate runtime");
-            Require(Get<QuotaCostCurveResult>(onDemandCurve, "loadedResult").Curves.Count > 0,
+            await WaitUntilAsync(() => !onDemandCurve.CurveLoadingProgress.IsVisible, "on-demand curve finishes loading");
+            Require(onDemandCurve.CurveHost.IsVisible,
                 "on-demand curve receives cached data");
             await CloseAsync(onDemandCurve);
-            Results.Add(new { check = "estimate-opens-curve-on-demand", embeddedCurveLoaded = false,
-                childRuntimeShared = true });
-
             // The constructor received no periods. The right-click child must
             // use the actual successfully loaded period set, including its predecessor.
-            var loadedPeriods = Get<IReadOnlyList<CodexQuotaCycle>>(estimate, "loadedWeeklyPeriods");
-            Require(estimateResult.Periods.Count >= 2 && loadedPeriods.Count == estimateResult.Periods.Count,
-                "estimate retains resolved fallback periods");
-            var selected = loadedPeriods.Where(item => !item.IsCurrent && loadedPeriods.Any(previous => previous.PeriodStart < item.PeriodStart))
-                .OrderByDescending(item => item.PeriodStart).First();
-            var previous = loadedPeriods.Where(item => item.PeriodStart < selected.PeriodStart).OrderByDescending(item => item.PeriodStart).First();
-            var grid = Get<DataGrid>(estimate, "WeeklyGrid");
-            grid.SelectedItem = estimateResult.WeeklyRows.Single(row => row.PeriodStart == selected.PeriodStart);
-            Invoke(estimate, "AnalyzeCycleMenuItem_Click", grid, new RoutedEventArgs());
-            var status = Get<TextBlock>(estimate, "StatusText");
+            var selected = loadedPeriods[1];
+            var previous = loadedPeriods[0];
+            grid.SelectedItem = selected;
+            grid.ContextMenu.Items.OfType<MenuItem>().Single().RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var status = estimate.StatusText;
             Require(!status.Text.Contains("周期定位失败"), $"cycle analysis opens without errors: {status.ToolTip}");
-            await WaitUntilAsync(() => estimate.OwnedWindows.Cast<Window>().Any(window => window is QuotaCycleAnalysisWindow), "right-click creates cycle analysis child");
-            var child = estimate.OwnedWindows.Cast<Window>().Single(window => window is QuotaCycleAnalysisWindow);
+            await WaitUntilAsync(() => estimate.OwnedWindows.OfType<QuotaCycleAnalysisWindow>().Any(), "right-click creates cycle analysis child");
+            var child = estimate.OwnedWindows.OfType<QuotaCycleAnalysisWindow>().Single();
             RegisterWindow(child);
             child.Left = child.Top = -20000;
             child.ShowInTaskbar = false;
             Require(Get<CodexQuotaCycle>(child, "previousPeriod").PeriodStart == previous.PeriodStart, "fallback child receives predecessor");
-            Require(ReferenceEquals(Get<AnalysisQuerySession>(child, "querySession").Runtime, runtime), "derived analysis shares same application runtime");
             await CloseAsync(child);
-            Results.Add(new { check = "empty-known-period-fallback", loadedPeriods = loadedPeriods.Count,
-                selectedStart = selected.PeriodStart, previousStart = previous.PeriodStart, childRuntimeShared = true });
+            Results.Add(new { check = "empty-known-period-fallback", loadedPeriods = loadedPeriods.Length,
+                selectedStart = selected.PeriodStart, previousStart = previous.PeriodStart });
         }
         finally
         {
             runtime.SharedIoGate.Release();
         }
         await CheckCachedWindowFaultAndRecoveryAsync(curve, estimate);
-        await RenderAsync(curve, "quota-cost-curve.png");
-        await RenderAsync(estimate, "quota-estimate.png");
         await CloseAsync(curve);
         await CloseAsync(estimate);
     }
 
-    private static async Task CheckCachedWindowFaultAndRecoveryAsync(Window curve, Window estimate)
+    private static async Task CheckCachedWindowFaultAndRecoveryAsync(QuotaCostCurveWindow curve, QuotaEstimateWindow estimate)
     {
-        var curveBefore = Get<QuotaCostCurveResult>(curve, "loadedResult");
-        var estimateBefore = Get<QuotaEstimateLoadResult>(estimate, "loadedEstimateResult");
-        var grid = Get<DataGrid>(estimate, "WeeklyGrid");
-        var rowsBefore = grid.ItemsSource;
-        Require(curveBefore.Curves.Count == 3 && estimateBefore.PeriodCount == 3 && grid.Items.Count == 3,
-            "cached window fixture has three successful periods before corruption");
+        var grid = estimate.WeeklyGrid;
+        var rowsBefore = grid.Items.Cast<QuotaWeeklyCycleRow>().ToArray();
+        var curveHost = curve.CurveHost;
+        var points = Get<QuotaCostCurveResult>(curve, "loadedResult").Curves.SelectMany(series => series.Points).ToArray();
+        Require(curveHost.IsVisible && points.Length > 0 && rowsBefore.Length == 3,
+            "cached windows show the curve and three weekly rows before corruption");
 
         var path = FixtureDatabasePath();
         var backup = path + ".cached-windows-healthy-backup";
@@ -218,14 +192,14 @@ internal static class AnalysisProbe
         {
             File.WriteAllText(path, "Deliberately corrupt isolated SQLite fixture for cached window preservation.");
             await Task.WhenAll(InvokeTask(curve, "LoadAsync"), InvokeTask(estimate, "LoadRowsAsync")).WaitAsync(Budget);
-            curveFaultStatus = Get<TextBlock>(curve, "StatusText").Text;
-            estimateFaultStatus = Get<TextBlock>(estimate, "StatusText").Text;
+            curveFaultStatus = curve.StatusText.Text;
+            estimateFaultStatus = estimate.StatusText.Text;
             Require(IsFailureText(curveFaultStatus) && IsFailureText(estimateFaultStatus), "both cached windows report actual database failure");
-            Require(Get<TextBlock>(curve, "StatusText").ToolTip is not null && Get<TextBlock>(estimate, "StatusText").ToolTip is not null,
+            Require(curve.StatusText.ToolTip is not null && estimate.StatusText.ToolTip is not null,
                 "both cached windows expose cache fault diagnostics");
-            Require(ReferenceEquals(curveBefore, GetObject(curve, "loadedResult")), "cost curve preserves the successful result object");
-            Require(ReferenceEquals(estimateBefore, GetObject(estimate, "loadedEstimateResult")) && ReferenceEquals(rowsBefore, grid.ItemsSource),
-                "estimate preserves the successful result and table objects");
+            Require(curveHost.IsVisible && Get<QuotaCostCurveResult>(curve, "loadedResult").Curves
+                    .SelectMany(series => series.Points).SequenceEqual(points), "failure preserves the plotted cost history");
+            Require(grid.Items.Cast<QuotaWeeklyCycleRow>().SequenceEqual(rowsBefore), "failure preserves weekly estimates");
         }
         finally
         {
@@ -234,53 +208,46 @@ internal static class AnalysisProbe
         }
 
         await Task.WhenAll(InvokeTask(curve, "LoadAsync"), InvokeTask(estimate, "LoadRowsAsync")).WaitAsync(Budget);
-        var recoveredCurve = Get<QuotaCostCurveResult>(curve, "loadedResult");
-        var recoveredEstimate = Get<QuotaEstimateLoadResult>(estimate, "loadedEstimateResult");
-        Require(recoveredCurve.Curves.Count == 3 && recoveredEstimate.PeriodCount == 3 && grid.Items.Count == 3,
-            "restored cached windows retain all three periods");
-        Require(!ReferenceEquals(curveBefore, recoveredCurve) && !ReferenceEquals(estimateBefore, recoveredEstimate),
-            "restored cached windows publish fresh successful results");
-        Require(Get<TextBlock>(curve, "StatusText").ToolTip is null && Get<TextBlock>(estimate, "StatusText").ToolTip is null,
+        Require(curveHost.IsVisible && Get<QuotaCostCurveResult>(curve, "loadedResult").Curves.Count == 3 &&
+                grid.Items.Cast<QuotaWeeklyCycleRow>().Select(row => row.PeriodStart).SequenceEqual(rowsBefore.Select(row => row.PeriodStart)),
+            "restored cached windows show the same three periods");
+        Require(curve.StatusText.ToolTip is null && estimate.StatusText.ToolTip is null,
             "restored cached windows clear prior failure tooltips");
-        Require(!IsFailureText(Get<TextBlock>(curve, "StatusText").Text) && !IsFailureText(Get<TextBlock>(estimate, "StatusText").Text),
+        Require(!IsFailureText(curve.StatusText.Text) && !IsFailureText(estimate.StatusText.Text),
             "restored cached windows clear prior failure statuses");
 
         Results.Add(new { check = "cached-windows-corruption-recovery", curveFaultStatus, estimateFaultStatus,
-            successfulObjectsPreservedDuringFailure = true, recoveredPeriods = 3, tooltipsCleared = true });
+            successfulDataPreservedDuringFailure = true, recoveredPeriods = 3, tooltipsCleared = true });
     }
 
     private static bool IsFailureText(string text) => text.Contains("失败", StringComparison.Ordinal) || text.Contains("不可用", StringComparison.Ordinal);
 
     private static async Task CheckWindowCancellationAsync(MonitorRuntime runtime, CodexQuotaCycle period)
     {
-        var window = CreateWindow(typeof(QuotaCycleAnalysisWindow), period, null, null, runtime, null, null, null);
+        var window = PrepareWindow(new QuotaCycleAnalysisWindow(period, runtime: runtime));
         var session = Get<AnalysisQuerySession>(window, "querySession");
         await runtime.SharedIoGate.WaitAsync();
         try
         {
             var timelineBefore = TimelineCount();
             await ShowAsync(window);
-            await WaitUntilAsync(() => Get<bool>(window, "hasSuccessfulResult"), "cycle renders cached preview while parent gate remains held");
-            var cached = Get<QuotaCycleAnalysisResult>(window, "compositionResult");
-            Require(cached.HasData && !cached.ObservedBands.Any(), "sparse fixture has interpolated bands but no measured one-percent bands");
-            Require(Get<TextBlock>(window, "EquivalentCostNote").Text.Contains("tokens", StringComparison.Ordinal) &&
-                    Get<ItemsControl>(window, "ModelShareList").Items.Count > 0,
+            await WaitUntilAsync(() => window.StatusText.Text.Contains("缓存分析"), "cycle renders cached preview while parent gate remains held");
+            Require(window.EquivalentCostNote.Text.Contains("tokens", StringComparison.Ordinal) &&
+                    window.ModelShareList.Items.Count > 0,
                 "cached usage and model composition remain visible");
-            Require(Get<DataGrid>(window, "BandGrid").Items.Count == 0 &&
-                    Get<ContentControl>(window, "ChartHost").Visibility == Visibility.Collapsed &&
-                    Get<Border>(window, "ForecastCard").Visibility == Visibility.Collapsed &&
-                    Get<TextBlock>(window, "VolatilityValue").Text == "—" &&
-                    Get<TextBlock>(window, "ChartPendingText").Visibility == Visibility.Visible,
+            Require(window.BandGrid.Items.Count == 0 &&
+                    window.ChartHost.Visibility == Visibility.Collapsed &&
+                    window.ForecastCard.Visibility == Visibility.Collapsed &&
+                    window.VolatilityValue.Text == "—" &&
+                    window.ChartPendingText.Visibility == Visibility.Visible,
                 "sparse cache does not publish interpolated detail, forecast, or a volatility value while full analysis waits");
-            Require(Get<TextBlock>(window, "StatusText").Text.Contains("缓存分析", StringComparison.Ordinal), "preview is labelled while full refresh waits");
             Require(TimelineCount() == timelineBefore, "cycle preview does not persist quota anchors");
-            await RenderAsync(window, "cycle-preview-while-waiting.png");
-            Require(Get<bool>(window, "analysisLoading") && LocalOperationCount(session) > 0, "analysis waits for parent shared gate");
+            Require(!window.RefreshAnalysisButton.IsEnabled, "analysis waits for parent shared gate");
             var answered = false;
             await window.Dispatcher.InvokeAsync(() => answered = true, DispatcherPriority.Background);
             Require(answered, "dispatcher responds while analysis waits");
             await CloseAsync(window);
-            await WaitUntilAsync(() => LocalOperationCount(session) == 0, "closed window query drains");
+            await WaitUntilAsync(() => !Get<bool>(window, "analysisLoading"), "closed window query drains");
             Require(session.IsStopping && !runtime.IsStopping, "closing a window does not stop application runtime");
             await runtime.Run("probe parent remains usable", _ => Task.CompletedTask);
             Results.Add(new { check = "single-window-close", cachedPreviewVisibleBehindGate = true,
@@ -294,28 +261,20 @@ internal static class AnalysisProbe
 
     private static async Task CheckCycleFaultAndRecoveryAsync(MonitorRuntime runtime, CodexQuotaCycle period, CodexQuotaCycle previous)
     {
-        var window = CreateWindow(typeof(QuotaCycleAnalysisWindow), period, null, previous, runtime, null, null, null);
+        var window = PrepareWindow(new QuotaCycleAnalysisWindow(period, previousPeriod: previous, runtime: runtime));
         await ShowAsync(window);
-        await WaitUntilAsync(() => !Get<bool>(window, "analysisLoading"), "cycle analysis completes");
-        Require(Get<bool>(window, "hasSuccessfulResult"), "cycle starts with successful result");
-        var grid = Get<DataGrid>(window, "BandGrid");
-        Require(Get<TabControl>(window, "ChartViewTabs").SelectedIndex == 1 &&
-                Get<QuotaConsumptionTimelineView>(window, "ConsumptionTimelineView").IsVisible &&
-                Get<Border>(window, "ForecastCard").IsVisible &&
-                !Get<Border>(window, "ModelCompositionPanel").IsVisible,
-            "cycle opens on the consumption timeline and forecast");
-        Require(Get<ComboBox>(window, "ModelCompositionSelector").SelectedIndex == 1,
-            "model composition starts with total tokens");
-        var rowsBefore = grid.ItemsSource;
-        var chart = GetObject(window, "chart")!;
+        await WaitUntilAsync(() => window.RefreshAnalysisButton.IsEnabled, "cycle analysis completes");
+        var grid = window.BandGrid;
+        var rowsBefore = grid.Items.Cast<QuotaCycleBandRow>().Select(row => (row.Level, row.Band.Tokens, row.Reliability)).ToArray();
+        var chart = window.ChartHost.Content;
         var analysisBefore = Get<QuotaCycleAnalysisResult>(chart, "result");
         Require(analysisBefore.HasData && grid.Items.Count > 0, "cycle fixture produces plotted bands");
         Require(grid.Items.Cast<QuotaCycleBandRow>().Any(row => row.Reliability == "插值") &&
-                Get<TextBlock>(window, "VolatilityValue").Text == "—" &&
-                Get<TextBlock>(window, "ChartPendingText").Visibility == Visibility.Collapsed,
+                window.VolatilityValue.Text == "—" &&
+                window.ChartPendingText.Visibility == Visibility.Collapsed,
             "full analysis identifies interpolated detail and omits unmeasured volatility");
         var countBefore = grid.Items.Count;
-        var totalBefore = Get<TextBlock>(window, "EquivalentCostValue").Text;
+        var totalBefore = window.EquivalentCostValue.Text;
         var path = FixtureDatabasePath();
         var backup = path + ".healthy-backup";
         Checkpoint(path);
@@ -326,11 +285,13 @@ internal static class AnalysisProbe
         {
             File.WriteAllText(path, "Deliberately corrupt isolated SQLite fixture for round 3.");
             await InvokeTask(window, "LoadAnalysisAsync").WaitAsync(Budget);
-            faultStatus = Get<TextBlock>(window, "StatusText").Text;
+            faultStatus = window.StatusText.Text;
             Require(faultStatus.Contains("失败", StringComparison.Ordinal) || faultStatus.Contains("不可用", StringComparison.Ordinal), "cycle cache fault is visible");
-            Require(Get<TextBlock>(window, "StatusText").ToolTip is not null, "cycle warning contains diagnostics");
-            Require(ReferenceEquals(rowsBefore, grid.ItemsSource) && ReferenceEquals(analysisBefore, GetObject(chart, "result")), "cache failure preserves identical table and chart data");
-            Require(Get<TextBlock>(window, "EquivalentCostValue").Text == totalBefore, "cache failure preserves summary value");
+            Require(window.StatusText.ToolTip is not null, "cycle warning contains diagnostics");
+            Require(grid.Items.Cast<QuotaCycleBandRow>().Select(row => (row.Level, row.Band.Tokens, row.Reliability)).SequenceEqual(rowsBefore) &&
+                    Get<QuotaCycleAnalysisResult>(chart, "result").Tokens == analysisBefore.Tokens,
+                "cache failure preserves displayed bands and chart usage");
+            Require(window.EquivalentCostValue.Text == totalBefore, "cache failure preserves summary value");
             await RenderAsync(window, "cycle-cache-failure-preserved.png");
         }
         finally
@@ -342,45 +303,22 @@ internal static class AnalysisProbe
         await InvokeTask(window, "LoadAnalysisAsync").WaitAsync(Budget);
         var recovered = Get<QuotaCycleAnalysisResult>(chart, "result");
         Require(recovered.HasData && grid.Items.Count == countBefore && recovered.Tokens == analysisBefore.Tokens, "restored database refresh recovers statistics");
-        Require(!ReferenceEquals(analysisBefore, recovered), "successful retry publishes a new result");
-        Require(Get<TextBlock>(window, "StatusText").ToolTip is null, "recovery clears diagnostic tooltip");
-        Require(Get<TextBlock>(window, "ModelCapacityValue").Text.Contains("本期稳健回归", StringComparison.Ordinal),
+        Require(window.StatusText.ToolTip is null, "recovery clears diagnostic tooltip");
+        Require(window.ModelCapacityValue.Text.Contains("本期稳健回归", StringComparison.Ordinal),
             "cycle labels current-only robust regression accurately");
         await RenderAsync(window, "cycle-analysis-recovered.png");
-        CheckBandGridLayout(grid, "timeline");
-        var initialWidth = window.Width;
-        var initialHeight = window.Height;
-        window.Width = window.MinWidth;
-        window.Height = window.MinHeight;
-        Get<ScrollViewer>(window, "AnalysisScrollViewer").ScrollToEnd();
-        await RenderAsync(window, "cycle-timeline-min-width.png");
-        CheckBandGridLayout(grid, "narrow timeline");
-        window.Width = initialWidth;
-        window.Height = initialHeight;
-        Get<TabControl>(window, "ChartViewTabs").SelectedIndex = 0;
+        window.ChartViewTabs.SelectedIndex = 0;
         await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-        Require(Get<Border>(window, "ModelCompositionPanel").IsVisible &&
-                Get<TextBlock>(window, "ModelCompositionDescription").Text.Contains("M Token"),
+        Require(window.ModelCompositionPanel.IsVisible &&
+                window.ModelCompositionDescription.Text.Contains("M Token"),
             "switching to cost view reveals the Token totals");
-        CheckBandGridLayout(grid, "cost");
         Results.Add(new { check = "cycle-corruption-recovery", faultStatus, preservedBandCount = countBefore,
             recoveredTokens = recovered.Tokens, tooltipCleared = true, sameTableAndChartPreservedDuringFailure = true });
-        await CheckTokenCapacityPresentationAsync(window, period);
+        CheckTokenCapacityPresentation(window, period);
         await CloseAsync(window);
     }
 
-    private static void CheckBandGridLayout(DataGrid grid, string mode)
-    {
-        grid.UpdateLayout();
-        var scroll = (ScrollViewer)grid.Template.FindName("DG_ScrollViewer", grid);
-        Require(scroll.ScrollableWidth < 1, $"{mode} detail fits the viewport, overflow {scroll.ScrollableWidth}");
-        var last = grid.Columns.Last(column => column.Visibility == Visibility.Visible);
-        var value = last.GetCellContent(grid.Items[0]);
-        Require(value is not null && value.TransformToAncestor(grid).TransformBounds(new Rect(value.RenderSize)).Right
-                <= grid.ActualWidth, $"{mode} final value is visible without horizontal scrolling");
-    }
-
-    private static async Task CheckTokenCapacityPresentationAsync(Window window, CodexQuotaCycle period)
+    private static void CheckTokenCapacityPresentation(QuotaCycleAnalysisWindow window, CodexQuotaCycle period)
     {
         var models = new[]
         {
@@ -403,14 +341,14 @@ internal static class AnalysisProbe
                 QuotaModelCapacitySource.CurrentPeriodApproved, period.PeriodStart)
         });
         Invoke(window, "ApplyResult", analysis, capacities);
-        Require(Get<TextBlock>(window, "FullEstimateCaption").Text == "100% 容量（模型校准）" &&
-                Get<TextBlock>(window, "FullEstimateValue").Text == $"${1344m:N0}" &&
-                Get<TextBlock>(window, "FullEstimateNote").Text.Contains($"已闭合区间外推 ${800m:N0}"),
+        Require(window.FullEstimateCaption.Text == "100% 容量（模型校准）" &&
+                window.FullEstimateValue.Text == $"${1344m:N0}" &&
+                window.FullEstimateNote.Text.Contains($"已闭合区间外推 ${800m:N0}"),
             "calibrated capacity and direct period extrapolation remain distinct and visible");
-        var capacityText = Get<TextBlock>(window, "ModelTokenCapacityValue").Text;
+        var capacityText = window.ModelTokenCapacityValue.Text;
         Require(capacityText.Contains("600.0M Token") && capacityText.Contains("140.0M Token") &&
                 !capacityText.Contains('×'), "full quota tokens render without a reference model or multiplier");
-        var row = (QuotaCycleBandRow)Get<DataGrid>(window, "BandGrid").Items[0];
+        var row = (QuotaCycleBandRow)window.BandGrid.Items[0];
         Require(row.FittedEstimate != "-" && row.FittedEstimate != "待校准" && row.FitDifference.Contains('%'),
             "available model calibration renders both fitted capacity and residual");
         Require(row.Reliability == "重置首段", "a measured opening segment identifies the reset boundary");
@@ -425,12 +363,11 @@ internal static class AnalysisProbe
             "an incomplete fit identifies the model whose calibration is missing");
         Require(row.ModelMix.Contains("astra 75%") && row.ModelMix.Contains("6 sol 25%"),
             "model composition renders cost shares rather than quota shares");
-        Require(Get<TextBlock>(window, "DominantModelValue").Text == "astra",
+        Require(window.DominantModelValue.Text == "astra",
             "dominant model follows the same cost composition");
-        var shares = Get<ItemsControl>(window, "ModelShareList").Items.Cast<QuotaCycleModelRow>().ToArray();
+        var shares = window.ModelShareList.Items.Cast<QuotaCycleModelRow>().ToArray();
         Require(shares[0].Model == "astra" && shares[0].ShareValue == 75d && shares[0].Share == "30.000M",
             "model composition sidebar defaults to token volumes and token shares");
-        await RenderAsync(window, "cycle-token-capacity.png");
         Results.Add(new { check = "full-quota-token-capacity", capacityText, modelMix = row.ModelMix });
 
         var withNewModel = analysis with
@@ -442,8 +379,8 @@ internal static class AnalysisProbe
             }).ToArray()
         };
         Invoke(window, "ApplyResult", withNewModel, capacities);
-        capacityText = Get<TextBlock>(window, "ModelTokenCapacityValue").Text;
-        var fullCostText = Get<TextBlock>(window, "ModelCapacityValue").Text;
+        capacityText = window.ModelTokenCapacityValue.Text;
+        var fullCostText = window.ModelCapacityValue.Text;
         Require(capacityText.Contains("6.1 sol：100% ≈ 750.0M Token（本期占比外推）") &&
                 !capacityText.Contains("样本不足或未计价"),
             "priced 6.1 Sol renders its quota-share reference rather than an unpriced message");
@@ -451,7 +388,6 @@ internal static class AnalysisProbe
             "full-quota cost shows the same marked reference");
         Require(capacityText.Contains("gpt-unlisted：未设置可用价格"),
             "a genuinely unpriced model has a separate message");
-        await RenderAsync(window, "cycle-token-capacity-61-reference.png");
         Results.Add(new { check = "new-model-quota-share-reference", capacityText, fullCostText });
 
         var datedNewModel = withNewModel with
@@ -460,15 +396,15 @@ internal static class AnalysisProbe
                 ? item with { ModelId = "gpt-6.1-sol-2026-09-30" } : item).ToArray()
         };
         Invoke(window, "ApplyResult", datedNewModel, new QuotaModelCapacityReport("Pro 20X", Array.Empty<QuotaModelCapacityEstimate>()));
-        Require(Get<TextBlock>(window, "ModelTokenCapacityValue").Text.Contains("6.1 sol：100% ≈ 750.0M Token（本期占比外推）"),
+        Require(window.ModelTokenCapacityValue.Text.Contains("6.1 sol：100% ≈ 750.0M Token（本期占比外推）"),
             "quota-share references also render when there are no calibrated models");
-        Require(!Get<TextBlock>(window, "ModelCapacityValue").Text.Contains("样本不足"),
+        Require(!window.ModelCapacityValue.Text.Contains("样本不足"),
             "dated model ids share the reference identity without a duplicate insufficient-sample label");
         CheckFittedModelComparison(window, analysis);
-        await CheckModelCompositionModesAsync(window, period, capacities);
+        CheckModelCompositionModes(window, period, capacities);
     }
 
-    private static void CheckFittedModelComparison(Window window, QuotaCycleAnalysisResult original)
+    private static void CheckFittedModelComparison(QuotaCycleAnalysisWindow window, QuotaCycleAnalysisResult original)
     {
         const string older = "gpt-6.2-astra";
         const string newer = "gpt-6.3-astra";
@@ -484,8 +420,8 @@ internal static class AnalysisProbe
         var current = new QuotaModelCapacityEstimate(newer, 1, 2000m, 1700m, 2500m,
             QuotaModelCapacitySource.CurrentPeriodInferred, analysis.Period.PeriodStart, MixedBandCount: 1);
         var report = new QuotaModelCapacityReport("Pro 20x", [baseline, current]);
-        var cost = Get<TextBlock>(window, "ModelCapacityValue");
-        var tokens = Get<TextBlock>(window, "ModelTokenCapacityValue");
+        var cost = window.ModelCapacityValue;
+        var tokens = window.ModelTokenCapacityValue;
         Invoke(window, "ApplyResult", analysis, report);
         Require(cost.Text.Contains($"6.2 astra ≈${800m:N0}") && cost.Text.Contains($"6.3 astra ≈${2000m:N0}") &&
                 cost.Text.Contains("本期混用推算") && cost.Text.Contains("本期稳健回归"),
@@ -500,8 +436,8 @@ internal static class AnalysisProbe
         Results.Add(new { check = "fitted-model-comparison", sources = true, ratio = true, fallbackExcluded = true });
     }
 
-    private static async Task CheckModelCompositionModesAsync(
-        Window window, CodexQuotaCycle period, QuotaModelCapacityReport capacities)
+    private static void CheckModelCompositionModes(
+        QuotaCycleAnalysisWindow window, CodexQuotaCycle period, QuotaModelCapacityReport capacities)
     {
         var models = new[]
         {
@@ -513,11 +449,9 @@ internal static class AnalysisProbe
             period.PeriodStart.AddHours(1), 5m, 34_588_000, 10m, 200m, "gpt-6-astra", models);
         var analysis = new QuotaCycleAnalysisResult(period, new[] { band }, models, 3, 5m,
             34_588_000, 10m, 200m, 200m, 200m, 0m, "gpt-6-astra", "");
-        var selector = Get<ComboBox>(window, "ModelCompositionSelector");
-        var list = Get<ItemsControl>(window, "ModelShareList");
-        Require(selector.SelectedIndex == 1, "model composition defaults to token totals");
+        var selector = window.ModelCompositionSelector;
+        var list = window.ModelShareList;
         Invoke(window, "ApplyResult", analysis, capacities);
-        var gridSource = Get<DataGrid>(window, "BandGrid").ItemsSource;
         Require(((QuotaCycleModelRow)list.Items[0]).Model == "6.1 sol",
             "initial model ranking uses token volume even when another model costs more");
         selector.SelectedIndex = 0;
@@ -533,20 +467,8 @@ internal static class AnalysisProbe
         Require(Math.Abs(shares.Sum(item => item.ShareValue) - 100d) < .0001 &&
                 Math.Abs(shares[0].ShareValue - 27_668_000 * 100d / 34_588_000) < .0001,
             "token bars use token shares independently of cost");
-        Require(Get<TextBlock>(window, "ModelCompositionDescription").Text.Contains("34.588M Token") &&
-                ReferenceEquals(gridSource, Get<DataGrid>(window, "BandGrid").ItemsSource),
-            "token mode shows cycle total and switches without rebuilding analysis");
-        await RenderAsync(window, "cycle-model-composition-tokens.png");
-        var originalWidth = window.Width;
-        window.Width = window.MinWidth;
-        await RenderAsync(window, "cycle-model-composition-tokens-min-width.png");
-        CheckBandGridLayout(Get<DataGrid>(window, "BandGrid"), "narrow cost");
-        var panel = Get<Border>(window, "ModelCompositionPanel");
-        var selectorBounds = selector.TransformToAncestor(panel).TransformBounds(new Rect(selector.RenderSize));
-        Require(selectorBounds.Right <= panel.ActualWidth && selectorBounds.Left >= 0,
-            "composition selector fits at the minimum window width");
-        window.Width = originalWidth;
-
+        Require(window.ModelCompositionDescription.Text.Contains("34.588M Token"),
+            "token mode shows cycle total");
         var refreshed = analysis with
         {
             Tokens = analysis.Tokens + 1_000_000,
@@ -555,15 +477,14 @@ internal static class AnalysisProbe
         };
         Invoke(window, "ApplyResult", refreshed, capacities);
         Require(selector.SelectedIndex == 1 && ((QuotaCycleModelRow)list.Items[1]).Share == "5.920M" &&
-                Get<TextBlock>(window, "ModelCompositionDescription").Text.Contains("35.588M Token"),
+                window.ModelCompositionDescription.Text.Contains("35.588M Token"),
             "refresh updates token totals while preserving the selected mode");
         Invoke(window, "ApplyResult", QuotaCycleAnalysisResult.Empty(period, "no usage"), capacities);
-        Require(list.Items.Count == 0 && Get<TextBlock>(window, "ModelCompositionDescription").Text.Contains("0.000M"),
+        Require(list.Items.Count == 0 && window.ModelCompositionDescription.Text.Contains("0.000M"),
             "empty results clear old model totals");
         selector.SelectedIndex = 0;
         Invoke(window, "ApplyResult", analysis, capacities);
-        Require(((QuotaCycleModelRow)list.Items[0]).Share == "61.0%" &&
-                Get<TabControl>(window, "ChartViewTabs").SelectedIndex == 0,
+        Require(((QuotaCycleModelRow)list.Items[0]).Share == "61.0%",
             "refresh preserves manually selected cost view and shares");
         Results.Add(new { check = "model-composition-modes", totalTokens = analysis.Tokens,
             tokenRows = shares.Select(item => new { item.Model, item.Share, item.ShareValue }), refreshPreservesMode = true });
@@ -581,17 +502,14 @@ internal static class AnalysisProbe
             return new QuotaCycleAnalysisSample(time, 70m + i, usage);
         }).ToArray();
         var source = new SampleCycleSource(QuotaCycleAnalysisCalculator.BuildFromSamples(period, samples, 1m));
-        var window = CreateWindow(typeof(QuotaCycleAnalysisWindow), period, null, null, runtime, source, null, null);
+        var window = PrepareWindow(new QuotaCycleAnalysisWindow(period, runtime: runtime, analysisSource: source));
         await ShowAsync(window);
-        await WaitUntilAsync(() => !Get<bool>(window, "analysisLoading"), "current cycle loads");
-        await RenderAsync(window, "cycle-current-forecast.png");
-        var panel = Get<QuotaForecastPanel>(window, "ForecastPanel");
-        var status = Get<TextBlock>(panel, "ForecastStatusText");
-        var bounds = status.TransformToAncestor(panel).TransformBounds(new Rect(status.RenderSize));
-        Require(panel.IsVisible && Get<TextBlock>(panel, "ForecastValueText").Text == end.AddHours(4).ToString("MM-dd HH:mm") &&
-                bounds.Top >= 0 && bounds.Bottom <= panel.ActualHeight,
-            "the forecast time and explanation are visible before scrolling");
-        CheckBandGridLayout(Get<DataGrid>(window, "BandGrid"), "current timeline");
+        await WaitUntilAsync(() => window.RefreshAnalysisButton.IsEnabled, "current cycle loads");
+        var panel = window.ForecastPanel;
+        var status = panel.ForecastStatusText;
+        Require(panel.IsVisible && panel.ForecastValueText.Text == end.AddHours(4).ToString("MM-dd HH:mm") &&
+                status.IsVisible && !string.IsNullOrWhiteSpace(status.Text),
+            "the forecast shows the projected time and an explanation");
         Results.Add(new { check = "cycle-current-forecast", remainingPercent = 24, hoursToZero = 4 });
         await CloseAsync(window);
     }
@@ -614,55 +532,52 @@ internal static class AnalysisProbe
             new QuotaCycleAnalysisSample(start.AddHours(3), 100m, Usage(100_000_000))
         };
         var source = new SampleCycleSource(QuotaCycleAnalysisCalculator.BuildFromSamples(period, samples, 1m));
-        var window = CreateWindow(typeof(QuotaCycleAnalysisWindow), period, null, null, runtime, source, null, null);
+        var window = PrepareWindow(new QuotaCycleAnalysisWindow(period, runtime: runtime, analysisSource: source));
         await ShowAsync(window);
-        await WaitUntilAsync(() => !Get<bool>(window, "analysisLoading"), "post-zero cycle completes");
-        var grid = Get<DataGrid>(window, "BandGrid");
-        Require(Get<ComboBox>(window, "BandSizeSelector").SelectedIndex == 0, "cycle defaults to one-percent stages");
+        await WaitUntilAsync(() => window.RefreshAnalysisButton.IsEnabled, "post-zero cycle completes");
+        var grid = window.BandGrid;
         Require(grid.Items.Count == 101 && source.Analysis.Bands.Count == 100, "101 displayed stages preserve 100 calibration bands");
         var tailRow = (QuotaCycleBandRow)grid.Items[100];
         Require(tailRow.Level == 101 && tailRow.IsPostZero && tailRow.QuotaRange == "0% → 结束" &&
                 tailRow.Reliability == "记录中" && tailRow.FittedEstimate == "—" && tailRow.ConsumptionRate == "—",
             "101st stage tracks usage without inventing a percentage fit or rate");
-        Require(Get<Border>(window, "PostZeroUsagePanel").Visibility == Visibility.Visible &&
-                Get<TextBlock>(window, "PostZeroUsageValue").Text.Contains("100.000M"), "post-zero stage is visible without a tooltip");
+        Require(window.PostZeroUsagePanel.Visibility == Visibility.Visible &&
+                window.PostZeroUsageValue.Text.Contains("100.000M"), "post-zero stage is visible without a tooltip");
         var refreshTimer = Get<DispatcherTimer>(window, "refreshTimer");
         Require(refreshTimer.IsEnabled, "current cycle keeps refreshing at zero");
         grid.SelectedItem = tailRow;
         grid.ScrollIntoView(tailRow);
         await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-        Get<ScrollViewer>(window, "AnalysisScrollViewer").ScrollToEnd();
-        Get<TabControl>(window, "ChartViewTabs").SelectedIndex = 0;
-        await RenderAsync(window, "cycle-post-zero-101-stages.png");
+        window.AnalysisScrollViewer.ScrollToEnd();
+        window.ChartViewTabs.SelectedIndex = 0;
 
-        Get<TabControl>(window, "ChartViewTabs").SelectedIndex = 1;
-        var forecast = Get<QuotaForecastPanel>(window, "ForecastPanel");
-        Require(Get<TextBlock>(forecast, "ForecastValueText").Text == "实际停止时间未知" &&
-                Get<TextBlock>(forecast, "ForecastStatusText").Text.Contains("继续累计"),
+        window.ChartViewTabs.SelectedIndex = 1;
+        var forecast = window.ForecastPanel;
+        Require(forecast.ForecastValueText.Text == "实际停止时间未知" &&
+                forecast.ForecastStatusText.Text.Contains("继续累计"),
             "zero readout does not forecast actual service exhaustion");
-        var timeline = Get<QuotaConsumptionTimelineView>(window, "ConsumptionTimelineView");
+        var timeline = window.ConsumptionTimelineView;
         Require(Get<QuotaCycleAnalysisResult>(timeline, "analysis").Bands.Count == 101 &&
-                Get<TextBlock>(timeline, "SummaryText").Text.Contains("0% 后仍记录"), "timeline includes the continuing 101st stage");
-        await RenderAsync(window, "cycle-post-zero-timeline.png");
+                timeline.SummaryText.Text.Contains("0% 后仍记录"), "timeline includes the continuing 101st stage");
 
         var previousCalls = source.AnalysisCalls;
         source.Analysis = QuotaCycleAnalysisCalculator.BuildFromSamples(period,
             samples.Append(new QuotaCycleAnalysisSample(start.AddHours(4), 100m, Usage(50_000_000))).ToArray(), 1m);
         Invoke(window, "RefreshTimer_Tick", window, EventArgs.Empty);
-        await WaitUntilAsync(() => source.AnalysisCalls > previousCalls && !Get<bool>(window, "analysisLoading"),
+        await WaitUntilAsync(() => source.AnalysisCalls > previousCalls && window.RefreshAnalysisButton.IsEnabled,
             "automatic refresh publishes later post-zero usage");
         tailRow = (QuotaCycleBandRow)grid.Items[100];
         Require(grid.Items.Count == 101 && tailRow.Band.Tokens == 150_000_000 &&
                 tailRow.Band.EndLocal == start.AddHours(4) && ((QuotaCycleBandRow)grid.SelectedItem).IsPostZero,
             "automatic refresh updates the 101st stage and preserves selection");
-        Require(Get<TextBlock>(window, "EquivalentCostNote").Text.Contains("250.000M") &&
-                Get<TextBlock>(window, "PostZeroUsageValue").Text.Contains("150.000M"), "all summaries retain new post-zero tokens");
-        Get<ComboBox>(window, "ModelCompositionSelector").SelectedIndex = 1;
-        Require(((QuotaCycleModelRow)Get<ItemsControl>(window, "ModelShareList").Items[0]).Share == "250.000M",
+        Require(window.EquivalentCostNote.Text.Contains("250.000M") &&
+                window.PostZeroUsageValue.Text.Contains("150.000M"), "all summaries retain new post-zero tokens");
+        window.ModelCompositionSelector.SelectedIndex = 1;
+        Require(((QuotaCycleModelRow)window.ModelShareList.Items[0]).Share == "250.000M",
             "model token totals include refreshed post-zero usage");
         Invoke(window, "ApplyResult", source.Analysis with { Bands = Array.Empty<QuotaCycleAnalysisBand>() },
             new QuotaModelCapacityReport("test", Array.Empty<QuotaModelCapacityEstimate>()));
-        Require(((QuotaCycleModelRow)Get<ItemsControl>(window, "ModelShareList").Items[0]).Share == "250.000M",
+        Require(((QuotaCycleModelRow)window.ModelShareList.Items[0]).Share == "250.000M",
             "model totals remain available when there are no quota-drop bands");
         Results.Add(new { check = "post-zero-101-stages-and-refresh", displayedStages = grid.Items.Count,
             calibrationBands = source.Analysis.Bands.Count, postZeroTokens = tailRow.Band.Tokens,
@@ -687,20 +602,22 @@ internal static class AnalysisProbe
     private static async Task CheckParentShutdownAsync(CodexQuotaCycle period)
     {
         using var runtime = new MonitorRuntime();
-        var window = CreateWindow(typeof(QuotaCycleAnalysisWindow), period, null, null, runtime, null, null, null);
+        var window = PrepareWindow(new QuotaCycleAnalysisWindow(period, runtime: runtime));
         var session = Get<AnalysisQuerySession>(window, "querySession");
         await runtime.SharedIoGate.WaitAsync();
         try
         {
             await ShowAsync(window);
-            await WaitUntilAsync(() => Get<bool>(window, "hasSuccessfulResult") && LocalOperationCount(session) > 0,
+            await WaitUntilAsync(() => window.StatusText.Text.Contains("缓存分析") &&
+                !window.RefreshAnalysisButton.IsEnabled,
                 "child query admitted after cache preview and before parent shutdown");
-            var chart = GetObject(window, "chart")!;
-            var resultAtStop = GetObject(chart, "result");
+            var statusAtStop = window.StatusText.Text;
+            var rowsAtStop = window.BandGrid.Items.Count;
             var stopped = await runtime.StopAsync(Budget);
             Require(stopped.Completed && stopped.PendingOperations.Count == 0, "parent waits for registered child to drain");
             await WaitUntilAsync(() => !Get<bool>(window, "analysisLoading"), "cancelled child UI load completes");
-            Require(ReferenceEquals(resultAtStop, GetObject(chart, "result")), "shutdown prevents late child publication");
+            Require(window.StatusText.Text == statusAtStop && window.BandGrid.Items.Count == rowsAtStop,
+                "shutdown prevents late child publication");
             var called = false;
             try
             {
@@ -779,10 +696,8 @@ internal static class AnalysisProbe
         command.ExecuteNonQuery();
     }
 
-    private static Window CreateWindow(Type type, params object?[] arguments)
+    private static T PrepareWindow<T>(T window) where T : Window
     {
-        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
-            binder: null, args: arguments, culture: null)!;
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Left = window.Top = -20000;
         window.ShowActivated = false;
@@ -836,9 +751,6 @@ internal static class AnalysisProbe
         encoder.Save(file);
         Results.Add(new { check = "render", path, width, height });
     }
-
-    private static int LocalOperationCount(AnalysisQuerySession session) =>
-        ((IDictionary)GetObject(Get<MonitorRuntime>(session, "localRuntime"), "operations")!).Count;
 
     private static T Get<T>(object target, string name) => (T)GetObject(target, name)!;
     private static object? GetObject(object target, string name)

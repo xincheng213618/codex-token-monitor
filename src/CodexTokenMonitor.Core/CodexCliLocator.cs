@@ -10,6 +10,10 @@ internal static class CodexCliLocator
 {
     public static IReadOnlyList<CodexCliCommand> FindAll()
     {
+        // The installed CLI uses the signed-in profile even with a separate cache.
+        // Keep both plan and rate-limit discovery offline in an isolated scope.
+        if (MonitorCachePaths.IsIsolated) return [];
+
         return FindAll(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

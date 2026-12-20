@@ -11,7 +11,6 @@ internal sealed class AgentSpeedMonitor : IAgentSpeedSampler
     private readonly HashSet<string> opened = new(StringComparer.OrdinalIgnoreCase);
     private readonly AgentSpeedEngine engine;
     private readonly ZCodeSpeedDatabase? database;
-    private readonly bool watchFileSystem;
     private readonly Dictionary<string, DateTime> candidates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<DiscoveryChange> changes = new();
     private string[] files = [];
@@ -22,16 +21,13 @@ internal sealed class AgentSpeedMonitor : IAgentSpeedSampler
     private readonly Dictionary<string, FileSystemWatcher> watchers = new(StringComparer.OrdinalIgnoreCase);
     private int queuedChanges, discoveryRequested;
     private volatile bool disposed;
-    internal int FullDiscoveryCount { get; private set; }
     public UsageSource Source { get; }
     UsageSource? IAgentSpeedSampler.Source => Source;
     public event EventHandler? Changed;
 
-    public AgentSpeedMonitor(string? home = null, UsageSource source = UsageSource.Codex, AgentSpeedEngine? sharedEngine = null,
-        bool watchFileSystem = true)
+    public AgentSpeedMonitor(string? home = null, UsageSource source = UsageSource.Codex, AgentSpeedEngine? sharedEngine = null)
     {
         Source = source; roots = AgentSpeedPaths.Roots(source, home).Select(Path.GetFullPath).ToArray(); engine = sharedEngine ?? new();
-        this.watchFileSystem = watchFileSystem;
         if (source == UsageSource.ZCode) database = new(AgentSpeedPaths.ZCodePath(home));
     }
 
@@ -129,7 +125,7 @@ internal sealed class AgentSpeedMonitor : IAgentSpeedSampler
             token.ThrowIfCancellationRequested();
             candidates.Clear();
             foreach (var pair in discovered) candidates.Add(pair.Key, pair.Value);
-            scanDay = dayStart; nextDiscovery = now.AddMinutes(5); FullDiscoveryCount++; changed = true;
+            scanDay = dayStart; nextDiscovery = now.AddMinutes(5); changed = true;
             tail.PruneBeforeUtc(dayStart.AddDays(-1).UtcDateTime);
         }
         // Watcher callbacks only enqueue; parsers, readers and the catalog belong to this worker.
@@ -284,7 +280,7 @@ internal sealed class AgentSpeedMonitor : IAgentSpeedSampler
 
     private bool Watch(string root)
     {
-        if (!watchFileSystem || disposed || !Directory.Exists(root)) return false;
+        if (disposed || !Directory.Exists(root)) return false;
         try
         {
             if (!SafePath(root)) return false;
@@ -318,7 +314,6 @@ internal sealed class AgentSpeedMonitor : IAgentSpeedSampler
         catch (InvalidOperationException) { } // A subscriber may be shutting its Dispatcher down.
     }
 
-    internal void NotifyWatcherError(string root) => QueueChange(new(WatcherChangeTypes.All, Path.GetFullPath(root)));
     private sealed record DiscoveryChange(WatcherChangeTypes Kind, string Path, string? OldPath = null);
     public void Dispose()
     {

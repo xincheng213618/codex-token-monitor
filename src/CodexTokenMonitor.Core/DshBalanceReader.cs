@@ -73,7 +73,7 @@ internal sealed class DshBalanceReader
     private readonly Func<string> locateCredentialsFile;
     private readonly Func<string> platformOrigin;
     private readonly Func<HttpMessageInvoker> createHttpSender;
-    private readonly TimeSpan requestTimeout;
+    internal TimeSpan RequestTimeout { get; }
     private HttpMessageInvoker? cachedHttpSender;
     private DateTimeOffset lastAttemptLocal = DateTimeOffset.MinValue;
     private DshAccountBalance? cachedBalance;
@@ -91,21 +91,7 @@ internal sealed class DshBalanceReader
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         }));
-        this.requestTimeout = requestTimeout ?? DefaultRequestTimeout;
-    }
-
-    /// <summary>
-    /// A property on purpose: the <see cref="Shared"/> singleton initializes
-    /// before the other static fields of this type.
-    /// </summary>
-    private static TimeSpan DefaultRequestTimeout => TimeSpan.FromSeconds(15);
-
-    /// <summary>Effective per-request timeout, surfaced for tests and diagnostics.</summary>
-    internal TimeSpan RequestTimeout => requestTimeout;
-
-    public DshAccountBalance? ReadCurrent(CancellationToken cancellationToken = default)
-    {
-        return ReadCurrentResult(cancellationToken).Balance;
+        RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
     }
 
     /// <summary>
@@ -221,7 +207,7 @@ internal sealed class DshBalanceReader
         // A hung connection must not occupy the panel's refresh slot for the
         // HttpClient default of 100 seconds.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(requestTimeout);
+        timeoutCts.CancelAfter(RequestTimeout);
         try
         {
             response = GetHttpSender().SendAsync(request, timeoutCts.Token).GetAwaiter().GetResult();
@@ -236,7 +222,7 @@ internal sealed class DshBalanceReader
             request.Dispose();
             return new DshBalanceReadResult(null, new DshBalanceFailure(
                 DshBalanceFailureKind.NetworkError,
-                Message: $"请求超时（{requestTimeout.TotalSeconds:N0} 秒）"));
+                Message: $"请求超时（{RequestTimeout.TotalSeconds:N0} 秒）"));
         }
         catch (Exception ex)
         {

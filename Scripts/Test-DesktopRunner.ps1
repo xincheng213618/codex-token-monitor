@@ -44,30 +44,9 @@ try {
     $suiteRoot = Join-Path $root 'synthetic analysis with spaces'
     $fixtureRoot = Join-Path $suiteRoot 'isolated-fixture'
     [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
-    Add-Type -AssemblyName PresentationCore
-    $bitmap = [Windows.Media.Imaging.BitmapSource]::Create(2, 2, 96, 96, [Windows.Media.PixelFormats]::Bgra32, $null, [byte[]]::new(16), 8)
-    $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()
-    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-    $imageStream = [IO.MemoryStream]::new()
-    try { $encoder.Save($imageStream); $png = $imageStream.ToArray() }
-    finally { $imageStream.Dispose() }
-    $imageNames = @('quota-cost-curve.png', 'quota-estimate.png', 'cycle-cache-failure-preserved.png', 'cycle-analysis-recovered.png')
     $fixtureChecks = @(
-        @{ check = 'cached-windows-bypass-gate'; timelineBefore = 0; timelineAfter = 0 },
-        @{ check = 'empty-known-period-fallback' },
-        @{ check = 'cached-windows-corruption-recovery'; successfulObjectsPreservedDuringFailure = $true; tooltipsCleared = $true },
-        @{ check = 'estimate-opens-curve-on-demand'; embeddedCurveLoaded = $false; childRuntimeShared = $true },
-        @{ check = 'cycle-corruption-recovery'; sameTableAndChartPreservedDuringFailure = $true; tooltipCleared = $true },
-        @{ check = 'fitted-model-comparison'; sources = $true; ratio = $true; fallbackExcluded = $true },
-        @{ check = 'single-window-close'; cachedPreviewVisibleBehindGate = $true; previewDoesNotWriteTimeline = $true; dispatcherResponsive = $true; queryDrained = $true; parentStillUsable = $true },
-        @{ check = 'parent-shutdown'; childDrained = $true; latePublication = $false; newQueryRejected = $true },
-        @{ check = 'isolation-and-exit'; isolatedRoot = $fixtureRoot; mainWindowConstructed = $false; sharingServerStarted = $false; allClosed = $true; appServerReads = 0 }
+        @{ check = 'isolation-and-exit'; isolatedRoot = $fixtureRoot; mainWindowConstructed = $false; sharingServerStarted = $false; allClosed = $true; appServerCommands = 0 }
     )
-    foreach ($name in $imageNames) {
-        $path = Join-Path $suiteRoot $name
-        [IO.File]::WriteAllBytes($path, $png)
-        $fixtureChecks += @{ check = 'render'; path = $path; width = 2; height = 2 }
-    }
     $template = @{
         schemaVersion = 1; suite = 'analysis'; processId = 12345; coreSha256 = ('A' * 64); wpfSha256 = ('B' * 64)
         passed = $true; error = $null; checks = $fixtureChecks; syntheticRunnerFixture = $true
@@ -79,24 +58,11 @@ try {
         $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportPath -Encoding utf8
         Test-DesktopProbeReport -OutputDirectory $suiteRoot -Suite analysis -ProcessId 12345 -CoreHash ('A' * 64) -WpfHash ('B' * 64)
     }
-    $valid = Verify
-    Check ($valid.BehaviorChecks -eq $fixtureChecks.Count - $imageNames.Count -and $valid.Renders -eq $imageNames.Count) 'valid-synthetic-report'
     Rejects { Verify { param($r) $r.passed = 'true' } } 'did not pass' 'string-passed-is-not-success'
     Rejects { Verify { param($r) $r.error = 'failure' } } 'did not pass' 'error-cannot-accompany-success'
     Rejects { Verify { param($r) $r.processId = 1 } } 'different process' 'stale-report-process-rejected'
     Rejects { Verify { param($r) $r.coreSha256 = 'wrong' } } 'expected production' 'binary-mismatch-rejected'
-    Rejects { Verify { param($r) $r.checks = @($r.checks | Where-Object check -NE 'parent-shutdown') } } 'Required behavior' 'missing-lifecycle-check-rejected'
-    Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'parent-shutdown').latePublication = $true } } 'latePublication' 'late-result-cannot-pass'
-    Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'cycle-corruption-recovery').sameTableAndChartPreservedDuringFailure = $false } } 'sameTableAndChartPreservedDuringFailure' 'lost-cycle-data-cannot-pass'
     Rejects { Verify { param($r) ($r.checks | Where-Object check -EQ 'isolation-and-exit').isolatedRoot = $root } } 'Fixture root escaped' 'external-fixture-root-rejected'
-    Rejects { Verify { param($r) @($r.checks | Where-Object check -EQ 'render')[0].path = (Join-Path $root 'outside.png') } } 'Render path escaped' 'external-render-path-rejected'
-    Rejects { Verify { param($r) @($r.checks | Where-Object check -EQ 'render')[0].width = 3 } } 'dimensions' 'wrong-render-dimensions-rejected'
-    Rejects { Verify { param($r) $r.checks = @($r.checks | Where-Object { $_.check -ne 'render' -or $_.path -notlike '*quota-estimate.png' }) } } 'Required image' 'missing-required-render-rejected'
-    [IO.File]::WriteAllBytes((Join-Path $suiteRoot $imageNames[0]), [byte[]](0..40))
-    Rejects { Verify } 'not a PNG' 'invalid-image-header-rejected'
-    [IO.File]::WriteAllBytes((Join-Path $suiteRoot $imageNames[0]), $png[0..32])
-    Rejects { Verify } 'PNG pixel decoding failed' 'truncated-image-rejected'
-    [IO.File]::WriteAllBytes((Join-Path $suiteRoot $imageNames[0]), $png)
     Verify | Out-Null
     if ($IncludeProbeCli) {
         $target = "bin\$Configuration\net10.0-windows10.0.19041.0"

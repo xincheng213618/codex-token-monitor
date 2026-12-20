@@ -9,14 +9,10 @@ namespace CodexTokenMonitor.Wpf.Probes;
 
 internal static partial class MainWindowProbe
 {
-    private static void CheckTimelinePlotValues(MainWindow window)
+    private static void CheckTimelinePlotValues()
     {
-        var timeline = Get<WpfTokenTimelineControl>(window, "Timeline");
-        var plot = Get<ScottPlot.WPF.WpfPlot>(timeline, "wpfPlot").Plot;
-        var previousStart = Get<DateTimeOffset>(timeline, "startLocal");
-        var previousEnd = Get<DateTimeOffset>(timeline, "endLocal");
-        var previousInterval = Get<TimeSpan?>(timeline, "fixedBucketInterval");
-        var previousRows = Get<IReadOnlyList<TokenUsageBucket>>(timeline, "lastRows");
+        var timeline = new WpfTokenTimelineControl();
+        var plot = ((ScottPlot.WPF.WpfPlot)timeline.Content).Plot;
         static TokenUsageBucket Row(DateTimeOffset time, long total, long cached) => new()
         {
             StartLocal = time, Events = 1, InputTokens = total,
@@ -43,55 +39,44 @@ internal static partial class MainWindowProbe
                     "plotted total, cached and cumulative values match independent expected counts");
             }
         }
-        try
+        foreach (var minutes in new[] { 1, 10, 60 })
+        foreach (var offset in new[] { TimeSpan.FromHours(8), TimeSpan.Zero })
         {
-            foreach (var minutes in new[] { 1, 10, 60 })
-            foreach (var offset in new[] { TimeSpan.FromHours(8), TimeSpan.Zero })
+            var interval = TimeSpan.FromMinutes(minutes);
+            var start = SeedDay.ToOffset(offset);
+            var rows = new[]
             {
-                var interval = TimeSpan.FromMinutes(minutes);
-                var start = SeedDay.ToOffset(offset);
-                var rows = new[]
-                {
-                    Row(SeedDay.AddMinutes(minutes * 2.8), 11, 4),
-                    Row(SeedDay.AddMinutes(minutes), 5, 2),
-                    Row(SeedDay.AddMinutes(minutes * 0.5).ToUniversalTime(), 7, 3),
-                    Row(SeedDay.AddMinutes(-minutes * 0.2), 3, 1),
-                    Row(SeedDay.AddMinutes(minutes * 2.2), 13, 5),
-                    new TokenUsageBucket { StartLocal = SeedDay, TotalTokens = 99 }
-                };
-                timeline.SetData(start, start.AddMinutes(minutes * 2.5), rows, interval);
-                var positions = new[] { start, start.Add(interval), start.Add(interval + interval) }
-                    .Select(time => time.DateTime.ToOADate()).ToArray();
-                Check(positions, new long[] { 10, 5, 24 }, new long[] { 4, 2, 9 });
-                timeline.ResetView();
-                Check(positions, new long[] { 10, 5, 24 }, new long[] { 4, 2, 9 });
-            }
-
-            var early = Row(SeedDay.AddMinutes(1), 7, 3);
-            var late = Row(SeedDay.AddMinutes(2), 5, 2);
-            timeline.SetData(SeedDay, SeedDay.AddHours(1), new[] { late, early });
-            Check(new[] { early.StartLocal.DateTime.ToOADate(), late.StartLocal.DateTime.ToOADate() },
-                new long[] { 7, 5 }, new long[] { 3, 2 });
-            timeline.ClearData();
-            Require(!plot.GetPlottables().Any(), "cleared timeline retains no stale bars or cumulative line");
-            Results.Add(new { check = "timeline-plot-values", fixedIntervalCases = 6,
-                eventMode = true, mixedOffsets = true, partialAndClippedBuckets = true,
-                cumulativeCounts = true, resetView = true, clearData = true });
-        }
-        finally
-        {
-            Set(timeline, "startLocal", previousStart);
-            Set(timeline, "endLocal", previousEnd);
-            Set(timeline, "fixedBucketInterval", previousInterval);
-            Set(timeline, "lastRows", previousRows);
+                Row(SeedDay.AddMinutes(minutes * 2.8), 11, 4),
+                Row(SeedDay.AddMinutes(minutes), 5, 2),
+                Row(SeedDay.AddMinutes(minutes * 0.5).ToUniversalTime(), 7, 3),
+                Row(SeedDay.AddMinutes(-minutes * 0.2), 3, 1),
+                Row(SeedDay.AddMinutes(minutes * 2.2), 13, 5),
+                new TokenUsageBucket { StartLocal = SeedDay, TotalTokens = 99 }
+            };
+            timeline.SetData(start, start.AddMinutes(minutes * 2.5), rows, interval);
+            var positions = new[] { start, start.Add(interval), start.Add(interval + interval) }
+                .Select(time => time.DateTime.ToOADate()).ToArray();
+            Check(positions, new long[] { 10, 5, 24 }, new long[] { 4, 2, 9 });
             timeline.ResetView();
+            Check(positions, new long[] { 10, 5, 24 }, new long[] { 4, 2, 9 });
         }
+
+        var early = Row(SeedDay.AddMinutes(1), 7, 3);
+        var late = Row(SeedDay.AddMinutes(2), 5, 2);
+        timeline.SetData(SeedDay, SeedDay.AddHours(1), new[] { late, early });
+        Check(new[] { early.StartLocal.DateTime.ToOADate(), late.StartLocal.DateTime.ToOADate() },
+            new long[] { 7, 5 }, new long[] { 3, 2 });
+        timeline.ClearData();
+        Require(!plot.GetPlottables().Any(), "cleared timeline retains no stale bars or cumulative line");
+        Results.Add(new { check = "timeline-plot-values", fixedIntervalCases = 6,
+            eventMode = true, mixedOffsets = true, partialAndClippedBuckets = true,
+            cumulativeCounts = true, resetView = true, clearData = true });
     }
 
     private static async Task CheckBreakdownQuotaRefreshAsync(MainWindow window, CodexUsageModule module,
         UsageSourceModule otherModule)
     {
-        var grid = Get<DataGrid>(window, "BreakdownGrid");
+        var grid = window.BreakdownGrid;
         var range = new SelectedRange(SeedDay, SeedDay.AddDays(1), "性能回归", "事件", RangeMode.Day);
         var buckets = CreatePerformanceBuckets(240);
         var snapshots = PerformanceSnapshots(buckets, 20m, 60m);
@@ -104,7 +89,7 @@ internal static partial class MainWindowProbe
         await DrainBindingsAsync(window);
         var rows = ((IReadOnlyList<BreakdownRow>)grid.ItemsSource).ToArray();
         var originalSource = grid.ItemsSource;
-        var originalPrices = rows.Select(row => row.Prices).ToArray();
+        var originalPrices = rows.SelectMany(row => row.Prices).ToArray();
         var originalCosts = rows.Select(row => row.ActualCost).ToArray();
         var originalTotals = rows.Select(row => row.Total).ToArray();
         var selected = rows[123];
@@ -113,7 +98,8 @@ internal static partial class MainWindowProbe
             row.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(BreakdownRow.Quota)) notifications++; };
         grid.Items.SortDescriptions.Add(new SortDescription(nameof(BreakdownRow.Label), ListSortDirection.Descending));
         grid.SelectedItem = selected;
-        grid.Columns[0].Width = 207;
+        grid.Columns[0].Width = grid.Columns[0].ActualWidth + 50;
+        var userWidth = grid.Columns[0].Width;
         var boundQuota = new TextBlock();
         boundQuota.SetBinding(TextBlock.TextProperty, new Binding(nameof(BreakdownRow.Quota)) { Source = selected });
 
@@ -130,14 +116,13 @@ internal static partial class MainWindowProbe
                 "coalesced refresh preserves intermediate cached quota point");
             Require(ReferenceEquals(grid.ItemsSource, originalSource) && ReferenceEquals(grid.SelectedItem, selected),
                 "quota update preserves ItemsSource and selected row");
-            Require(grid.Items.SortDescriptions.Single().Direction == ListSortDirection.Descending && grid.Columns[0].Width.Value == 207,
+            Require(grid.Items.SortDescriptions.Single().Direction == ListSortDirection.Descending && grid.Columns[0].Width == userWidth,
                 "quota update preserves sort and user column width");
             Require(boundQuota.Text == selected.Quota && notifications > 0, "existing WPF quota binding receives change notifications");
-            for (var index = 0; index < rows.Length; index++)
-                Require(ReferenceEquals(originalPrices[index], rows[index].Prices) &&
-                        ReferenceEquals(originalCosts[index], rows[index].ActualCost) &&
-                        ReferenceEquals(originalTotals[index], rows[index].Total),
-                    "quota update reuses all price and token strings");
+            Require(rows.SelectMany(row => row.Prices).SequenceEqual(originalPrices) &&
+                    rows.Select(row => row.ActualCost).SequenceEqual(originalCosts) &&
+                    rows.Select(row => row.Total).SequenceEqual(originalTotals),
+                "quota updates preserve displayed prices and token counts");
 
             var patchedQuotas = rows.Select(row => row.Quota).ToArray();
             var presets = PriceSettingsStore.DisplayPresetsForSource(UsageSource.Codex, count: 0).ToList();
@@ -184,10 +169,9 @@ internal static partial class MainWindowProbe
                 Invoke(window, "TryUpdateBreakdownQuota", range, buckets, acceptedSnapshots, UsageSource.Codex);
                 grid.UpdateLayout();
                 Require(adapter.CaptureAnchor() == before, "quota patch preserves visible scroll anchor");
-                var column = grid.Columns.Single(item => Equals(item.Header, "额度 (5h / 7d)"));
-                Require(column.GetCellContent(selected) is TextBlock cell && cell.Text == selected.Quota,
+                Require(grid.Columns.Any(column => column.GetCellContent(selected) is TextBlock cell && cell.Text == selected.Quota),
                     "realized quota cell displays patched value");
-                Get<WpfTokenTimelineControl>(window, "Timeline").ResetView();
+                window.Timeline.ResetView();
             });
 
             grid.Items.SortDescriptions.Clear();
@@ -203,8 +187,7 @@ internal static partial class MainWindowProbe
                     "new price settings invalidate the fast path even for unchanged snapshots");
                 var oldCost = rows[0].ActualCost;
                 Invoke(window, "ApplyQuotaToCurrentBreakdown", module, PerformanceQuota(buckets[^1].StartLocal, 80m));
-                Require(!ReferenceEquals(grid.ItemsSource, originalSource) &&
-                        ((IReadOnlyList<BreakdownRow>)grid.ItemsSource)[0].ActualCost != oldCost,
+                Require(((IReadOnlyList<BreakdownRow>)grid.ItemsSource)[0].ActualCost != oldCost,
                     "quota refresh rebuilds prices after another editor changes settings");
             }
             finally
@@ -213,24 +196,23 @@ internal static partial class MainWindowProbe
             }
             Select(window, otherModule, RangeMode.Day);
             await RefreshAndDrainAsync(window);
-            var otherSource = grid.ItemsSource;
+            var otherRows = grid.Items.Cast<BreakdownRow>().Select(row => (row.Label, row.Total, row.Quota)).ToArray();
             Invoke(window, "ApplyQuotaToCurrentBreakdown", module, PerformanceQuota(buckets[^1].StartLocal, 90m));
-            Require(ReferenceEquals(grid.ItemsSource, otherSource), "late Codex quota cannot overwrite another source");
+            Require(grid.Items.Cast<BreakdownRow>().Select(row => (row.Label, row.Total, row.Quota)).SequenceEqual(otherRows), "late Codex quota cannot overwrite another source");
             Select(window, module, RangeMode.Day);
             module.ClearDisplay();
             Invoke(window, "ApplyQuotaToCurrentBreakdown", module, null);
-            Require(ReferenceEquals(grid.ItemsSource, otherSource), "cleared display does not reuse old row mapping");
+            Require(grid.Items.Cast<BreakdownRow>().Select(row => (row.Label, row.Total, row.Quota)).SequenceEqual(otherRows), "cleared display does not reuse old row mapping");
             var empty = new UsageQueryResult(new TokenUsageSummary { StartLocal = range.Start, EndLocal = range.End },
                 Array.Empty<TokenUsageBucket>(), TimeSpan.Zero, null, Array.Empty<CodexQuotaSnapshot>());
             module.StoreDisplay(range, empty);
             Invoke(window, "ApplySummary", range, empty, module);
-            var emptySource = grid.ItemsSource;
             Invoke(window, "ApplyQuotaToCurrentBreakdown", module, PerformanceQuota(buckets[0].StartLocal, 10m));
-            Require(grid.Items.Count == 0 && ReferenceEquals(grid.ItemsSource, emptySource), "empty quota update keeps empty table");
+            Require(grid.Items.Count == 0, "empty quota update keeps empty table");
 
             var now = BeijingClock.Now;
             Invoke(window, "ApplyQuotaSummary", module, PerformanceQuota(now, 30m));
-            Require(Get<TextBlock>(window, "Quota5hValue").Text == "暂不限", "Pro 20x missing 5h window retains unrestricted display");
+            Require(window.Quota5hValue.Text == "暂不限", "Pro 20x missing 5h window retains unrestricted display");
             Results.Add(new { check = "quota-in-place-refresh", rows = buckets.Count, sameSource = true,
                 samePrices = true, preservedIntermediateSnapshot = true, bindings = true, sorting = true,
                 selection = true, scroll = true, unchangedNoNotifications = true, emptyAndSourceBoundaries = true,

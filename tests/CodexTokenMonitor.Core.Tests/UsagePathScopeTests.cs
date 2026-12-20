@@ -13,6 +13,9 @@ public sealed class UsagePathScopeTests
         await Task.Yield();
         Assert.True(MonitorCachePaths.IsIsolated);
         Assert.NotEqual(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), MonitorCachePaths.LocalAppData);
+        Assert.Empty(CodexCliLocator.FindAll());
+        foreach (var source in Enum.GetValues<UsageSource>())
+            Assert.Equal(Path.Combine(MonitorCachePaths.LocalAppData, "logs", source.ToString()), UsageLogPaths.GetOverrideRoot(source));
     }
 
     [Fact]

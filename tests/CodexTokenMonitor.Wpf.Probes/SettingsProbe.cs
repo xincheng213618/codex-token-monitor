@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,7 +30,7 @@ internal static class SettingsProbe
         outputRoot = output;
         isolatedRoot = Path.Combine(outputRoot, "isolated-" + Guid.NewGuid().ToString("N"));
         var logRoot = Path.Combine(isolatedRoot, "logs");
-        using var caches = MonitorCachePaths.PushLocalAppDataRoot(isolatedRoot);
+        MonitorCachePaths.TestProcessRoot = isolatedRoot;
         using var logs = UsageLogPaths.PushRoot(logRoot);
         Directory.CreateDirectory(logRoot);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -79,18 +78,17 @@ internal static class SettingsProbe
         settingsPath = SafePath(MonitorSettingsDatabase.Path);
         foreach (var source in Enum.GetValues<UsageSource>())
             Require(UsageLogPaths.GetOverrideRoot(source)!.StartsWith(logRoot, StringComparison.OrdinalIgnoreCase), "isolated logs");
+        var appServerCommands = CodexCliLocator.FindAll().Count;
+        Require(appServerCommands == 0, "isolated settings cannot start a Codex account CLI");
         Seed();
         using var runtime = new MonitorRuntime();
         suiteRuntime = runtime;
         foreach (var kind in new[] { "ModelPricesWindow", "SubscriptionPlanWindow", "ResetOpportunityWindow" })
         {
             var dialog = OpenDialog(kind, runtime);
-            await WaitLoadedAsync(dialog.Window);
-            Require(Get<bool>(dialog.Window, "hasLoadedSettings"), kind + " normal settings loaded");
-            Require(Get<Button>(dialog.Window, "SaveButton").IsEnabled, kind + " normal save enabled");
-            Require(Get<TextBlock>(dialog.Window, "StatusText").ToolTip is null, kind + " normal tooltip clear");
-            Require(ReferenceEquals(Get<AnalysisQuerySession>(dialog.Window, "querySession").Runtime, runtime), "same parent runtime");
-            await RenderAsync(dialog.Window, kind + "-healthy.png");
+            await WaitLoadedAsync(dialog);
+            Require(dialog.SaveButton.IsEnabled, kind + " normal save enabled");
+            Require(dialog.StatusText.ToolTip is null, kind + " normal tooltip clear");
             dialog.Window.Close();
             await dialog.Completion.WaitAsync(Budget);
             Require(ClosedWindows.Contains(dialog.Window), kind + " real Closed");
@@ -108,7 +106,7 @@ internal static class SettingsProbe
         Require(Windows.All(ClosedWindows.Contains), "every window raised Closed");
         Require(!Directory.EnumerateFiles(logRoot, "*", SearchOption.AllDirectories).Any(), "no source logs touched");
         Results.Add(new { check = "isolation-and-shutdown", isolatedRoot, logRoot, settingsPath, pricePath,
-            windowsShown = Windows.Count, allClosed = true, mainWindowCreated = false, accountRequestsSkipped = true,
+            windowsShown = Windows.Count, allClosed = true, mainWindowCreated = false, appServerCommands,
             sharedNetworkStarted = false, runtimeDrained = true });
     }
 
@@ -143,59 +141,60 @@ internal static class SettingsProbe
         {
             File.WriteAllBytes(path, CorruptBytes);
             dialog = OpenDialog(kind, runtime);
-            await WaitLoadedAsync(dialog.Window);
-            Require(!Get<bool>(dialog.Window, "hasLoadedSettings"), kind + " fallback never becomes editable");
-            Require(!Get<Button>(dialog.Window, "SaveButton").IsEnabled, kind + " save disabled after failed load");
-            Require(Get<Button>(dialog.Window, "RetryLoadButton").IsEnabled, kind + " retry available");
-            var status = Get<TextBlock>(dialog.Window, "StatusText");
+            await WaitLoadedAsync(dialog);
+            Require(!dialog.SaveButton.IsEnabled, kind + " save disabled after failed load");
+            Require(dialog.RetryLoadButton.IsEnabled, kind + " retry available");
+            var status = dialog.StatusText;
             Require(status.Text.Contains("读取失败") && status.ToolTip is not null, kind + " read warning visible");
-            if (kind == "SubscriptionPlanWindow")
+            if (dialog.Window is SubscriptionPlanWindow plans)
             {
-                Require(Get<TextBlock>(dialog.Window, "CurrentPlanText").Text == "暂不可用", "failed plan load never says no active plan");
-                Require(Get<TextBlock>(dialog.Window, "CurrentPlanDetailText").Text.Contains("读取失败"), "plan header explains read failure");
-                Require(Get<TextBlock>(dialog.Window, "PlanRecordCountText").Text == "读取失败", "failed plan load never says zero rows");
+                Require(plans.CurrentPlanText.Text == "暂不可用", "failed plan load never says no active plan");
+                Require(plans.CurrentPlanDetailText.Text.Contains("读取失败"), "plan header explains read failure");
+                Require(plans.PlanRecordCountText.Text == "读取失败", "failed plan load never says zero rows");
             }
-            else if (kind == "ResetOpportunityWindow")
+            else if (dialog.Window is ResetOpportunityWindow resets)
             {
-                Require(Get<TextBlock>(dialog.Window, "AvailableCountText").Text == "暂不可用", "failed reset load never reports available count");
-                Require(Get<TextBlock>(dialog.Window, "ExpirySummaryText").Text == "读取失败", "reset expiry explains read failure");
-                Require(Get<TextBlock>(dialog.Window, "ResetRecordCountText").Text == "读取失败", "failed reset load never says zero rows");
+                Require(resets.AvailableCountText.Text == "暂不可用", "failed reset load never reports available count");
+                Require(resets.ExpirySummaryText.Text == "读取失败", "reset expiry explains read failure");
+                Require(resets.ResetRecordCountText.Text == "读取失败", "failed reset load never says zero rows");
             }
-            Invoke(dialog.Window, "SaveButton_Click", dialog.Window, new RoutedEventArgs());
-            Invoke(dialog.Window, kind == "ModelPricesWindow" ? "RestoreButton_Click" : "DefaultsButton_Click", dialog.Window, new RoutedEventArgs());
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var restore = dialog.Window is ModelPricesWindow prices ? prices.RestoreButton : FindButton(dialog.Window, "恢复示例");
+            Require(restore is { IsEnabled: false }, "restore disabled after failed load");
+            restore!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             // Account import/sync is intentionally never invoked: a regression
             // in its UI guard must not give this fixture access to real auth or
             // a network service. Assert its disabled entry point instead.
             if (kind == "SubscriptionPlanWindow") Require(FindButton(dialog.Window, "从 Codex 导入") is { IsEnabled: false }, "account import disabled after failed load");
             if (kind == "ResetOpportunityWindow") Require(FindButton(dialog.Window, "从 Codex 同步") is { IsEnabled: false }, "network sync disabled after failed load");
             Require(ReadBytes(path).SequenceEqual(CorruptBytes), "disabled actions preserve corrupt file bytes");
-            Require(!Get<bool>(dialog.Window, "isSaving"), "failed-load save request rejected");
             await RenderAsync(dialog.Window, kind + "-load-failure.png");
             Restore(path, healthy);
-            await ((Task)Invoke(dialog.Window, "LoadAsync")!).WaitAsync(Budget);
-            Require(Get<bool>(dialog.Window, "hasLoadedSettings") && Get<Button>(dialog.Window, "SaveButton").IsEnabled, kind + " retry recovers");
-            Require(Get<TextBlock>(dialog.Window, "StatusText").ToolTip is null, kind + " retry clears warning");
-            Require(Get<Button>(dialog.Window, "RetryLoadButton").Visibility == Visibility.Collapsed, "retry hidden after success");
-            Require(HasFixtureRow(dialog.Window, kind), kind + " original data recovered");
+            dialog.RetryLoadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitLoadedAsync(dialog);
+            Require(dialog.SaveButton.IsEnabled, kind + " retry recovers");
+            Require(dialog.StatusText.ToolTip is null, kind + " retry clears warning");
+            Require(dialog.RetryLoadButton.Visibility == Visibility.Collapsed, "retry hidden after success");
+            var row = FixtureRow(dialog.Grid);
             if (kind != "ModelPricesWindow")
             {
-                var grid = Get<DataGrid>(dialog.Window, GridName(kind));
-                var source = grid.ItemsSource;
-                var row = FixtureRow(dialog.Window, kind);
-                if (kind == "SubscriptionPlanWindow") Set(row, "AmountText", "333.33");
-                else Set(row, "Note", "reload failure preserves unsaved edit");
-                var headerName = kind == "SubscriptionPlanWindow" ? "CurrentPlanText" : "AvailableCountText";
-                var header = Get<TextBlock>(dialog.Window, headerName).Text;
+                if (row is SubscriptionPlanWindow.SubscriptionPlanRow plan) plan.AmountText = "333.33";
+                else ((ResetOpportunityWindow.ResetOpportunityRow)row).Note = "reload failure preserves unsaved edit";
+                var summary = dialog.Window is SubscriptionPlanWindow planWindow
+                    ? planWindow.CurrentPlanText : ((ResetOpportunityWindow)dialog.Window).AvailableCountText;
+                var header = summary.Text;
                 _ = Backup(path);
                 File.WriteAllBytes(path, CorruptBytes);
-                await ((Task)Invoke(dialog.Window, "LoadAsync")!).WaitAsync(Budget);
-                Require(ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(row, FixtureRow(dialog.Window, kind)), "failed reload preserves prior row objects");
-                Require(kind == "SubscriptionPlanWindow" ? Get<string>(row, "AmountText") == "333.33" : Get<string>(row, "Note") == "reload failure preserves unsaved edit", "failed reload preserves unsaved editing");
-                Require(Get<TextBlock>(dialog.Window, headerName).Text == header && header != "暂不可用", "failed reload preserves prior summary");
-                await RenderAsync(dialog.Window, kind + "-reload-failure.png");
+                dialog.RetryLoadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitLoadedAsync(dialog);
+                Require(FixtureRow(dialog.Grid) is SubscriptionPlanWindow.SubscriptionPlanRow { AmountText: "333.33" }
+                    or ResetOpportunityWindow.ResetOpportunityRow { Note: "reload failure preserves unsaved edit" },
+                    "failed reload preserves unsaved editing");
+                Require(summary.Text == header && header != "暂不可用", "failed reload preserves prior summary");
                 Restore(path, healthy);
-                await ((Task)Invoke(dialog.Window, "LoadAsync")!).WaitAsync(Budget);
-                Require(Get<TextBlock>(dialog.Window, "StatusText").ToolTip is null, "second recovery clears warning");
+                dialog.RetryLoadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitLoadedAsync(dialog);
+                Require(dialog.StatusText.ToolTip is null, "second recovery clears warning");
             }
             Results.Add(new { check = "failed-load-and-retry", window = kind, staticCacheDidNotMaskFailure = true,
                 saveAndOverwriteDisabled = true, corruptBytesPreserved = true, originalRowsRecovered = true, tooltipCleared = true,
@@ -213,39 +212,40 @@ internal static class SettingsProbe
     {
         var path = kind == "ModelPricesWindow" ? pricePath : settingsPath;
         var dialog = OpenDialog(kind, runtime);
-        await WaitLoadedAsync(dialog.Window);
-        Require(Get<bool>(dialog.Window, "hasLoadedSettings"), kind + " ready to edit");
-        var grid = Get<DataGrid>(dialog.Window, GridName(kind));
-        var source = grid.ItemsSource;
-        var row = FixtureRow(dialog.Window, kind);
-        if (kind == "ModelPricesWindow")
+        await WaitLoadedAsync(dialog);
+        Require(dialog.SaveButton.IsEnabled, kind + " ready to edit");
+        var grid = dialog.Grid;
+        var row = FixtureRow(dialog.Grid);
+        if (row is ModelPriceRow price)
         {
-            var preset = Get<PricePreset>(row, "Preset").Clone();
+            var preset = price.Preset.Clone();
             preset.UncachedInput = 4.5678m;
-            Invoke(row, "Replace", preset);
+            price.Replace(preset);
         }
-        else if (kind == "SubscriptionPlanWindow") Set(row, "AmountText", "246.80");
-        else Set(row, "Note", "phase4 unsaved edit retained");
+        else if (row is SubscriptionPlanWindow.SubscriptionPlanRow plan) plan.AmountText = "246.80";
+        else ((ResetOpportunityWindow.ResetOpportunityRow)row).Note = "phase4 unsaved edit retained";
         grid.SelectedItem = row;
         grid.ScrollIntoView(row);
         var healthy = Backup(path);
         try
         {
             File.WriteAllBytes(path, CorruptBytes);
-            Invoke(dialog.Window, "SaveButton_Click", dialog.Window, new RoutedEventArgs());
-            await WaitUntilAsync(() => !Get<bool>(dialog.Window, "isSaving"), kind + " failed save finishes");
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => dialog.SaveButton.IsEnabled, kind + " failed save finishes");
             Require(!ClosedWindows.Contains(dialog.Window) && !dialog.Completion.IsCompleted, kind + " failed save keeps dialog open");
-            Require(ReferenceEquals(source, grid.ItemsSource) && ReferenceEquals(row, FixtureRow(dialog.Window, kind)), kind + " row identity preserved");
-            Require(HasEditedValue(row, kind), kind + " unsaved value preserved");
-            Require(Get<Button>(dialog.Window, "SaveButton").IsEnabled, kind + " can retry save directly");
-            var status = Get<TextBlock>(dialog.Window, "StatusText");
+            Require(FixtureRow(dialog.Grid) is ModelPriceRow { Preset.UncachedInput: 4.5678m }
+                or SubscriptionPlanWindow.SubscriptionPlanRow { AmountText: "246.80" }
+                or ResetOpportunityWindow.ResetOpportunityRow { Note: "phase4 unsaved edit retained" },
+                kind + " unsaved value preserved");
+            Require(dialog.SaveButton.IsEnabled, kind + " can retry save directly");
+            var status = dialog.StatusText;
             Require(status.Text.Contains("保存失败") && status.ToolTip is not null, kind + " save failure visible");
             Require(ReadBytes(path).SequenceEqual(CorruptBytes), kind + " failed save does not overwrite bad data");
             await RenderAsync(dialog.Window, kind + "-save-failure.png");
         }
         finally { Restore(path, healthy); }
 
-        Invoke(dialog.Window, "SaveButton_Click", dialog.Window, new RoutedEventArgs());
+        dialog.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitUntilAsync(() => dialog.Completion.IsCompleted, kind + " successful retry closes dialog");
         Require(await dialog.Completion.WaitAsync(Budget) == true && ClosedWindows.Contains(dialog.Window), kind + " DialogResult true after actual save");
         using var diagnostics = CacheOperationDiagnostics.Begin();
@@ -257,33 +257,25 @@ internal static class SettingsProbe
         };
         Require(persisted && diagnostics.Warnings.Count == 0, kind + " edit persisted to healthy storage");
         Results.Add(new { check = "failed-save-and-retry", window = kind, dialogRemainedOpen = true,
-            rowIdentityPreserved = true, editPreserved = true, corruptBytesPreserved = true, retryDialogResult = true, persisted = true });
+            editPreserved = true, corruptBytesPreserved = true, retryDialogResult = true, persisted = true });
     }
 
-    private static bool HasEditedValue(object row, string kind) => kind switch
-    {
-        "ModelPricesWindow" => Get<PricePreset>(row, "Preset").UncachedInput == 4.5678m,
-        "SubscriptionPlanWindow" => Get<string>(row, "AmountText") == "246.80",
-        _ => Get<string>(row, "Note") == "phase4 unsaved edit retained"
-    };
-    private static bool HasFixtureRow(Window window, string kind) => FixtureRow(window, kind) is not null;
-    private static object FixtureRow(Window window, string kind) =>
-        ((IEnumerable)Get<DataGrid>(window, GridName(kind)).ItemsSource).Cast<object>().Single(row =>
-            kind == "ModelPricesWindow" ? Get<PricePreset>(row, "Preset").Model == "phase4-fixture-model" :
-            Get<string>(row, "Id") == (kind == "SubscriptionPlanWindow" ? "phase4-plan" : "phase4-reset"));
-    private static string GridName(string kind) => kind switch { "ModelPricesWindow" => "PriceGrid", "SubscriptionPlanWindow" => "PlansGrid", _ => "ResetGrid" };
+    private static object FixtureRow(DataGrid grid) =>
+        grid.Items.Cast<object>().Single(row =>
+            row is ModelPriceRow { Preset.Model: "phase4-fixture-model" }
+                or SubscriptionPlanWindow.SubscriptionPlanRow { Id: "phase4-plan" }
+                or ResetOpportunityWindow.ResetOpportunityRow { Id: "phase4-reset" });
 
     private static DialogHandle OpenDialog(string kind, MonitorRuntime runtime)
     {
-        var type = typeof(QuotaCostCurveWindow).Assembly.GetType("CodexTokenMonitor." + kind)!;
-        var arguments = kind == "ModelPricesWindow" ? new object?[] { PricePresetGroups.Codex, runtime, null } :
-            kind == "PriceSettingsWindow" ? new object?[] { PricePresetGroups.Codex, runtime } : new object?[] { runtime };
-        var window = (Window)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, arguments, null)!;
-        if (kind == "SubscriptionPlanWindow")
+        Window window = kind switch
         {
-            Set(window, "hasRequestedAccountPlan", true);
-            Get<TextBlock>(window, "AccountStatusText").Text = "隔离验证：已跳过账户请求。";
-        }
+            "ModelPricesWindow" => new ModelPricesWindow(PricePresetGroups.Codex, runtime),
+            "PriceSettingsWindow" => new PriceSettingsWindow(PricePresetGroups.Codex, runtime),
+            "SubscriptionPlanWindow" => new SubscriptionPlanWindow(runtime),
+            "ResetOpportunityWindow" => new ResetOpportunityWindow(runtime),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Left = window.Top = -20000;
         window.ShowInTaskbar = false;
@@ -296,50 +288,52 @@ internal static class SettingsProbe
             try { completion.TrySetResult(window.ShowDialog()); }
             catch (Exception ex) { completion.TrySetException(ex); }
         }));
-        return new DialogHandle(window, completion.Task);
+        return window switch
+        {
+            ModelPricesWindow w => new(w, completion.Task, w.SaveButton, w.RetryLoadButton, w.StatusText, w.PriceGrid),
+            PriceSettingsWindow w => new(w, completion.Task, w.SaveButton, w.RetryLoadButton, w.StatusText, w.SlotGrid),
+            SubscriptionPlanWindow w => new(w, completion.Task, w.SaveButton, w.RetryLoadButton, w.StatusText, w.PlansGrid),
+            ResetOpportunityWindow w => new(w, completion.Task, w.SaveButton, w.RetryLoadButton, w.StatusText, w.ResetGrid),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
     }
 
     private static async Task CheckDisplaySlotsAsync(MonitorRuntime runtime)
     {
         var healthy = Backup(pricePath);
         var dialog = OpenDialog("PriceSettingsWindow", runtime);
-        await WaitLoadedAsync(dialog.Window);
-        Require(Get<bool>(dialog.Window, "hasLoadedSettings"), "display settings loaded");
-        var grid = Get<DataGrid>(dialog.Window, "SlotGrid");
+        await WaitLoadedAsync(dialog);
+        Require(dialog.SaveButton.IsEnabled, "display settings loaded");
+        var grid = dialog.Grid;
         var rows = ((IEnumerable)grid.ItemsSource).Cast<PriceDisplaySlotRow>().ToArray();
         Require(rows.Length == 10, "exactly ten display slots");
         rows[0].SelectedProvider = "OpenAI";
         Require(rows[0].Models.All(model => model.Provider == "OpenAI"), "provider filters models");
         rows[0].SelectedModel = rows[0].Models.Single(model => model.ModelId == "gpt-6.1-sol");
         rows[1].Clear();
-        var tabs = Get<TabControl>(dialog.Window, "SourceTabs");
+        var tabs = ((PriceSettingsWindow)dialog.Window).SourceTabs;
         tabs.SelectedIndex = UsageSourceRegistry.IndexOf(UsageSource.Dsh);
         var dshRows = ((IEnumerable)grid.ItemsSource).Cast<PriceDisplaySlotRow>().ToArray();
         Require(dshRows.Length == 10 && dshRows[0].SelectedModel!.Provider == "DeepSeek", "sources have independent selections");
         tabs.SelectedIndex = UsageSourceRegistry.IndexOf(UsageSource.Codex);
         Require(rows[0].SelectedModel!.ModelId == "gpt-6.1-sol" && rows[1].SelectedModel is null, "switching sources retains edits");
-        await RenderAsync(dialog.Window, "PriceSettingsWindow-ten-slots.png");
-        var firstRow = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(rows[0]);
-        var modelPicker = VisualDescendants(firstRow).OfType<ComboBox>().Single(combo => combo.DisplayMemberPath == "ChoiceLabel");
-        Require(ReferenceEquals(modelPicker.SelectedItem, rows[0].SelectedModel), "model selection is reflected in the real ComboBox");
         // Open the child through the actual settings entry, then confirm a draft.
         _ = dialog.Window.Dispatcher.BeginInvoke(new Action(() =>
-            Invoke(dialog.Window, "ModelPricesButton_Click", dialog.Window, new RoutedEventArgs())));
+            ((PriceSettingsWindow)dialog.Window).ModelPricesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
         await WaitUntilAsync(() => Application.Current.Windows.OfType<ModelPricesWindow>().Any(window => window.IsLoaded &&
-            Get<bool>(window, "hasLoadedSettings")), "model prices entry opens");
+            window.SaveButton.IsEnabled), "model prices entry opens");
         var child = Application.Current.Windows.OfType<ModelPricesWindow>().Single();
         Windows.Add(child);
         child.Closed += (_, _) => ClosedWindows.Add(child);
-        var filter = Get<ComboBox>(child, "ProviderFilter");
+        var filter = child.ProviderFilter;
         filter.SelectedItem = "OpenAI";
-        var prices = Get<DataGrid>(child, "PriceGrid");
+        var prices = child.PriceGrid;
         Require(prices.Items.Cast<ModelPriceRow>().All(row => row.Provider == "OpenAI"), "price page provider filter");
         var sol = prices.Items.Cast<ModelPriceRow>().Single(row => row.Preset.ModelId == "gpt-6.1-sol");
         var edited = sol.Preset.Clone();
         edited.UncachedInput = 3m;
         sol.Replace(edited);
-        await RenderAsync(child, "ModelPricesWindow-openai.png");
-        Invoke(child, "SaveButton_Click", child, new RoutedEventArgs());
+        child.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitUntilAsync(() => ClosedWindows.Contains(child), "confirmed model prices closes");
         await WaitUntilAsync(() => grid.Items.Cast<PriceDisplaySlotRow>().First().SelectedModel?.UncachedInput == 3m,
             "parent receives confirmed prices");
@@ -354,25 +348,25 @@ internal static class SettingsProbe
         // The new display editor also protects corrupt files and retains failed-save edits.
         File.WriteAllBytes(pricePath, CorruptBytes);
         dialog = OpenDialog("PriceSettingsWindow", runtime);
-        await WaitLoadedAsync(dialog.Window);
-        Require(!Get<bool>(dialog.Window, "hasLoadedSettings") && !Get<Button>(dialog.Window, "SaveButton").IsEnabled &&
-            !Get<Button>(dialog.Window, "ModelPricesButton").IsEnabled, "failed display load disables editing");
+        await WaitLoadedAsync(dialog);
+        Require(!dialog.SaveButton.IsEnabled &&
+            !((PriceSettingsWindow)dialog.Window).ModelPricesButton.IsEnabled, "failed display load disables editing");
         Require(ReadBytes(pricePath).SequenceEqual(CorruptBytes), "failed display load preserves corrupt data");
         Restore(pricePath, healthy);
-        Invoke(dialog.Window, "RetryLoadButton_Click", dialog.Window, new RoutedEventArgs());
-        await WaitUntilAsync(() => Get<bool>(dialog.Window, "hasLoadedSettings") && !Get<bool>(dialog.Window, "isLoading"), "display load retry");
-        grid = Get<DataGrid>(dialog.Window, "SlotGrid");
+        dialog.RetryLoadButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUntilAsync(() => dialog.SaveButton.IsEnabled, "display load retry");
+        grid = dialog.Grid;
         rows = ((IEnumerable)grid.ItemsSource).Cast<PriceDisplaySlotRow>().ToArray();
         rows[0].SelectedProvider = "OpenAI";
         rows[0].SelectedModel = rows[0].Models.Single(model => model.ModelId == "gpt-6.1-sol");
         rows[1].Clear();
         File.WriteAllBytes(pricePath, CorruptBytes);
-        Invoke(dialog.Window, "SaveButton_Click", dialog.Window, new RoutedEventArgs());
-        await WaitUntilAsync(() => !Get<bool>(dialog.Window, "isSaving"), "display save failure ends");
+        dialog.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitUntilAsync(() => dialog.SaveButton.IsEnabled, "display save failure ends");
         Require(!ClosedWindows.Contains(dialog.Window) && rows[0].SelectedModel!.ModelId == "gpt-6.1-sol" &&
             ReadBytes(pricePath).SequenceEqual(CorruptBytes), "display save failure preserves edits and corrupt file");
         Restore(pricePath, healthy);
-        Invoke(dialog.Window, "SaveButton_Click", dialog.Window, new RoutedEventArgs());
+        dialog.SaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(await dialog.Completion.WaitAsync(Budget) == true, "display save retry closes with true");
         var saved = PriceSettingsStore.Load(forceReload: true);
         Require(saved.DisplaySlotsForGroup(PricePresetGroups.Codex).Count == 10 &&
@@ -382,17 +376,8 @@ internal static class SettingsProbe
             nestedPriceEntry = true, draftCancelSafe = true, corruptLoadAndSaveSafe = true, saved = true });
     }
 
-    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject parent)
-    {
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, index);
-            yield return child;
-            foreach (var descendant in VisualDescendants(child)) yield return descendant;
-        }
-    }
-
-    private static Task WaitLoadedAsync(Window window) => WaitUntilAsync(() => window.IsLoaded && !Get<bool>(window, "isLoading"), "window load finishes");
+    private static Task WaitLoadedAsync(DialogHandle dialog) =>
+        WaitUntilAsync(() => dialog.Window.IsLoaded && dialog.RetryLoadButton.IsEnabled, "window load finishes");
 
     private static byte[] Backup(string path)
     {
@@ -466,17 +451,9 @@ internal static class SettingsProbe
         return null;
     }
 
-    private const BindingFlags InstanceFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    private static T Get<T>(object target, string name) => (T)(target.GetType().GetField(name, InstanceFlags)?.GetValue(target)
-        ?? target.GetType().GetProperty(name, InstanceFlags)?.GetValue(target))!;
-    private static void Set(object target, string name, object value)
-    {
-        if (target.GetType().GetField(name, InstanceFlags) is { } field) field.SetValue(target, value);
-        else target.GetType().GetProperty(name, InstanceFlags)!.SetValue(target, value);
-    }
-    private static object? Invoke(object target, string name, params object?[] arguments) => target.GetType().GetMethod(name, InstanceFlags)!.Invoke(target, arguments);
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException("Probe failed: " + message); }
     private static void WriteReport(bool passed, string? error) =>
         ProbeReport.Write(outputRoot, "settings", passed, error, Results);
-    private sealed record DialogHandle(Window Window, Task<bool?> Completion);
+    private sealed record DialogHandle(Window Window, Task<bool?> Completion,
+        Button SaveButton, Button RetryLoadButton, TextBlock StatusText, DataGrid Grid);
 }

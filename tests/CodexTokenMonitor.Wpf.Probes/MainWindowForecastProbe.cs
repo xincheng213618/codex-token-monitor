@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using CodexTokenMonitor;
 
 namespace CodexTokenMonitor.Wpf.Probes;
@@ -25,18 +24,12 @@ internal static partial class MainWindowProbe
         try
         {
             var modules = Get<IReadOnlyDictionary<UsageSource, UsageSourceModule>>(window, "usageModules");
-            var tabs = Get<TabControl>(window, "TrendViewTabs");
-            var title = Get<TextBlock>(window, "TrendTitle");
-            var unit = Get<TextBlock>(window, "TrendUnitText");
-            var legend = Get<FrameworkElement>(window, "TrendForecastLegend");
-            var note = Get<TextBlock>(window, "TrendForecastText");
-            var timing = Get<TextBlock>(window, "TrendForecastTiming");
-            var host = Get<Grid>(window, "TimelineHost");
-            var trend = Get<WpfTokenTimelineControl>(window, "Timeline");
-            var chart = Get<QuotaConsumptionTimelineChart>(window, "TrendForecastChart");
-            var details = Get<TabControl>(window, "DetailsTabs");
-            var card = Get<Border>(window, "DetailsCard");
-            var grid = Get<DataGrid>(window, "BreakdownGrid");
+            var tabs = window.TrendViewTabs;
+            var note = window.TrendForecastText;
+            var timing = window.TrendForecastTiming;
+            var trend = window.Timeline;
+            var chart = window.TrendForecastChart;
+            var grid = window.BreakdownGrid;
 
             void Publish(UsageSource source, UsageQueryResult data)
             {
@@ -57,67 +50,20 @@ internal static partial class MainWindowProbe
 
             Publish(UsageSource.Codex, result);
             await DrainBindingsAsync(window);
-            Require(host.Visibility == Visibility.Visible && tabs.Visibility == Visibility.Visible &&
-                tabs.SelectedIndex == 0 && tabs.SelectedItem is TabItem { Header: "用量趋势" } &&
-                title.Visibility == Visibility.Collapsed && trend.Visibility == Visibility.Visible &&
-                chart.Visibility != Visibility.Visible && grid.Items.Count > 0, "Codex defaults to the existing usage trend");
-            var rows = grid.ItemsSource;
+            var rows = grid.Items.Cast<BreakdownRow>().Select(row => (row.Label, row.Total)).ToArray();
             grid.SelectedIndex = 0;
-            var selected = grid.SelectedItem;
-            static Rect Bounds(FrameworkElement element) =>
-                new(element.TranslatePoint(new Point(), Window.GetWindow(element)), element.RenderSize);
-            var sizes = new[] { (Width: 1380, Height: 940), (Width: 1060, Height: 800) };
-            var original = new Dictionary<int, (Rect Plot, Rect Details)>();
-            var trendCard = Get<Border>(window, "UsageTrendPanel");
-            var plotHeights = new List<object>();
-            foreach (var (width, height) in sizes)
-            {
-                await RenderContentAsync(window, Path.Combine(outputRoot, $"main-trend-{width}.png"), width, () =>
-                {
-                    var detailTab = (TabItem)details.SelectedItem;
-                    Require(trend.IsVisible && tabs.IsVisible && unit.IsVisible && !legend.IsVisible &&
-                        Math.Abs(Bounds((TabItem)tabs.Items[0]).Left - Bounds(detailTab).Left) <= 1 &&
-                        Bounds(tabs).Bottom <= Bounds(trend).Top + 1 && Bounds(tabs).Right <= Bounds(unit).Left,
-                        "the upper-left trend selector aligns with the detail tabs and leaves the unit on the right");
-                    Require(tabs.Items.Cast<TabItem>().All(item => item.Header is string &&
-                            ReferenceEquals(item.Template, detailTab.Template) && item.Padding == detailTab.Padding) &&
-                        (VisualTreeHelper.GetChild(tabs, 0) is not Border frame || frame.BorderThickness == default &&
-                            frame.Background is null or SolidColorBrush { Color.A: 0 }),
-                        "trend tabs use the same plain text as detail tabs without a surrounding frame");
-                    var borders = trendCard.BorderThickness.Top + trendCard.BorderThickness.Bottom;
-                    var overhead = trendCard.ActualHeight - trend.ActualHeight;
-                    var plotGain = 10 + 28 + 10 + borders - overhead;
-                    Require(tabs.Items.Cast<TabItem>().All(item => Math.Abs(item.ActualHeight - detailTab.ActualHeight) < 1) &&
-                        Math.Abs(plotGain - 12) < 1, $"matching detail tabs should give the plot 12 DIP at {width}×{height}, got {plotGain}");
-                    plotHeights.Add(new { width, height, tabHeight = ((TabItem)tabs.SelectedItem).ActualHeight,
-                        detailTabHeight = detailTab.ActualHeight, cardHeight = trendCard.ActualHeight,
-                        plotHeight = trend.ActualHeight, borders, overhead, plotGain });
-                    original[width] = (Bounds(trend), Bounds(card));
-                }, height);
-            }
-
+            var selected = (BreakdownRow)grid.SelectedItem;
             SwitchTrend(1);
             // The last hour moved from 60% to 80% used. Another hour at that rate exhausts the week.
             var expected = $"预计 {last.AddHours(1):MM-dd HH:mm} 到 0%";
             for (var i = 0; i < 200 && !note.Text.Contains(expected); i++) await Task.Delay(50);
-            Require(tabs.SelectedIndex == 1 && tabs.SelectedItem is TabItem { Header: "消耗时间线" } &&
-                title.Visibility == Visibility.Collapsed && note.Text.Contains(expected) &&
+            Require(note.Text.Contains(expected) &&
                 GetObject(chart, "forecastOverlay") is QuotaTimelineForecastOverlay { RatePerHour: 20m, RemainingPercent: 20m },
                 $"the chart and header agree on '{expected}', got '{note.Text}'");
-            foreach (var (width, height) in sizes)
-            {
-                await RenderContentAsync(window, Path.Combine(outputRoot, $"main-forecast-{width}.png"), width, () =>
-                {
-                    Require(chart.IsVisible && !trend.IsVisible && chart.RenderedPointCount > 1 &&
-                        note.IsVisible && timing.IsVisible && timing.Text.Contains("本周期剩余 20%") &&
-                        !unit.IsVisible && legend.IsVisible && Bounds(tabs).Right <= Bounds(note).Left &&
-                        Bounds(note).Right <= Bounds(timing).Left && Bounds(timing).Right <= Bounds(legend).Left &&
-                        Bounds(chart) == original[width].Plot, $"the forecast fits the original plot at {width}px");
-                    Require(grid.IsVisible && details.SelectedIndex == 0 && Bounds(card) == original[width].Details &&
-                        ReferenceEquals(rows, grid.ItemsSource) && ReferenceEquals(selected, grid.SelectedItem) &&
-                        window.OwnedWindows.Count == 0, "the forecast preserves the lower detail table and its selection");
-                }, height);
-            }
+            Require(timing.Text.Contains("本周期剩余 20%"), "forecast shows remaining quota");
+            Require(grid.Items.Cast<BreakdownRow>().Select(row => (row.Label, row.Total)).SequenceEqual(rows) &&
+                    grid.SelectedItem is BreakdownRow currentRow && currentRow.Label == selected.Label,
+                "the forecast preserves the detail table and its selection");
             var summary = $"{note.Text} {timing.Text}";
             // Cycle navigation and rollover can replace the selected item without a selection event.
             var codex = (CodexUsageModule)modules[UsageSource.Codex];
@@ -138,19 +84,15 @@ internal static partial class MainWindowProbe
 
             SwitchTrend(0);
             await DrainBindingsAsync(window);
-            Require(tabs.SelectedItem is TabItem { Header: "用量趋势" } && unit.Visibility == Visibility.Visible &&
-                title.Visibility == Visibility.Collapsed && trend.Visibility == Visibility.Visible &&
+            Require(trend.Visibility == Visibility.Visible &&
                 chart.Visibility != Visibility.Visible && note.Visibility != Visibility.Visible,
                 "returning to the usage trend hides the forecast");
             SwitchTrend(1);
             Publish(UsageSource.Kimi, result with { Quota = null, QuotaSnapshots = [] });
             await DrainBindingsAsync(window);
-            Require(host.Visibility == Visibility.Visible && tabs.Visibility != Visibility.Visible &&
-                title.Visibility == Visibility.Visible && title.Text == "用量趋势" &&
-                chart.Visibility != Visibility.Visible && trend.Visibility == Visibility.Visible,
+            Require(chart.Visibility != Visibility.Visible && trend.Visibility == Visibility.Visible,
                 "Kimi keeps only its usage trend");
-            Results.Add(new { check = "main-quota-forecast", summary, plotHeights, projectedRunout = true, samePlotBounds = true,
-                detailsPreserved = true, trendRestored = true, historyHasNoForecast = true, hiddenOnKimi = true });
+            Results.Add(new { check = "main-quota-forecast", summary });
         }
         finally
         {

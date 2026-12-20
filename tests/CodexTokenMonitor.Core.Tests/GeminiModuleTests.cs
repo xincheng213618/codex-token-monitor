@@ -175,7 +175,7 @@ public sealed class GeminiModuleTests : IDisposable
         var rhythm = GeminiRhythmReader.Read(day.AddDays(1), homeOverride: isolatedHome);
         Assert.Equal(1, rhythm.CountInRange(day, day.AddDays(1)));
 
-        using var monitor = new AgentSpeedMonitor(isolatedHome, UsageSource.Gemini, watchFileSystem: false);
+        using var monitor = new AgentSpeedMonitor(isolatedHome, UsageSource.Gemini);
         var speedSnapshot = monitor.Read(day.AddHours(14).AddSeconds(15), day);
         var subAgent = Assert.Single(speedSnapshot.Agents, a => a.Agent.SessionId == "agy-sys-sub");
         Assert.True(subAgent.Agent.IsSubagent);
@@ -610,7 +610,7 @@ public sealed class GeminiModuleTests : IDisposable
             }
         }));
 
-        using var monitor = new AgentSpeedMonitor(geminiHome, UsageSource.Gemini, watchFileSystem: false);
+        using var monitor = new AgentSpeedMonitor(geminiHome, UsageSource.Gemini);
         var snapshot = monitor.Read(t0.AddSeconds(15), day);
 
         Assert.Equal(3, snapshot.Requests);

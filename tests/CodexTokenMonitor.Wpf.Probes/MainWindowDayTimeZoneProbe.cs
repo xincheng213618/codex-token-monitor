@@ -11,7 +11,7 @@ internal static partial class MainWindowProbe
     private static async Task CheckDayTimeZoneAsync(MainWindow window, UsageSourceModule module)
     {
         Select(window, module, RangeMode.Day);
-        var box = Get<ComboBox>(window, "DayTimeZoneBox");
+        var box = window.DayTimeZoneBox;
         Require((int)box.SelectedValue == 480, "day timezone defaults to UTC+8");
         await RefreshAndDrainAsync(window);
         Require(module.LastResult?.Summary.TotalTokens == 660, "UTC+8 preserves the previous daily total");
@@ -25,8 +25,8 @@ internal static partial class MainWindowProbe
         Require(module.LastRange?.Start.Offset == TimeSpan.FromHours(-12) &&
                 module.LastResult?.Summary.TotalTokens == 1100 && module.LastResult.BreakdownRows.Count == 1,
             "shifted day includes next storage day's event without double counting");
-        Require(Get<TextBlock>(window, "PeriodValue").Text.Contains("UTC-12"), "daily period labels its configured timezone");
-        var row = (BreakdownRow)Get<DataGrid>(window, "BreakdownGrid").Items[0];
+        Require(window.PeriodValue.Text.Contains("UTC-12"), "daily period labels its configured timezone");
+        var row = (BreakdownRow)window.BreakdownGrid.Items[0];
         Require(row.Label == "13:00:00", "event time follows UTC-12");
         var summary = (string)Invoke(window, "BuildClipboardSummary", module, module.LastRange, module.LastResult)!;
         Require(summary.Contains("2000-01-18 00:00:00") && summary.Contains("UTC-12"), "copy summary follows reporting day");
@@ -37,14 +37,14 @@ internal static partial class MainWindowProbe
         await LastDisplayStore.FlushAsync();
         Require(LastDisplayStore.Load()?.Range.Start.Offset == TimeSpan.FromHours(-12), "restore snapshot retains daily offset");
         var restored = CreateWindow();
-        Require((int)Get<ComboBox>(restored, "DayTimeZoneBox").SelectedValue == -720 &&
+        Require((int)restored.DayTimeZoneBox.SelectedValue == -720 &&
                 (bool)Invoke(restored, "TryRestoreLastDisplay")!, "restart restores timezone selection and display");
         await CloseWindowAsync(restored);
         await RenderContentAsync(window, Path.Combine(outputRoot, "daily-time-zone-minus12.png"));
         foreach (var mode in new[] { RangeMode.Week, RangeMode.Month })
         {
             Select(window, module, mode);
-            Require(Get<FrameworkElement>(window, "DayTimeZonePanel").Visibility == Visibility.Collapsed,
+            Require(window.DayTimeZonePanel.Visibility == Visibility.Collapsed,
                 "timezone setting is hidden outside daily mode");
             var configured = (SelectedRange)Invoke(window, "GetSelectedRange")!;
             Require(configured.Start.Offset == CodexUsageReader.BeijingOffset, "other modes preserve UTC+8");
@@ -52,11 +52,17 @@ internal static partial class MainWindowProbe
         Select(window, module, RangeMode.Day, custom: true);
         Require(!box.IsEnabled && ((SelectedRange)Invoke(window, "GetSelectedRange")!).Start.Offset == CodexUsageReader.BeijingOffset,
             "custom start keeps its previous clock convention");
-        Set(window, "dayTimeZone", new DayTimeZoneSettings());
-        box.SelectedValue = 480;
-        new DayTimeZoneSettings().Save();
         Select(window, module, RangeMode.Day);
-        await RefreshAndDrainAsync(window);
+        SetSuppressed(window, false);
+        try
+        {
+            box.SelectedValue = 480;
+            await Get<Task>(GetObject(window, "usageRefreshRunner")!, "Completion");
+        }
+        finally { SetSuppressed(window, true); }
+        await DrainBindingsAsync(window);
+        Require(module.LastResult?.Summary.TotalTokens == 660 && DayTimeZoneSettings.Load().OffsetMinutes == 480,
+            "returning to UTC+8 restores the daily total and persists the selection");
         Results.Add(new { check = "daily-time-zone", defaultMinutes = 480, selectedMinutes = -720,
             defaultTokens = 660, shiftedTokens = 1100, eventTime = "13:00:00", restart = true,
             csv = true, copySummary = true, otherModesUnchanged = true });

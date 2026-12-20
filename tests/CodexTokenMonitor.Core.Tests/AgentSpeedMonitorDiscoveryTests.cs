@@ -21,21 +21,17 @@ public sealed class AgentSpeedMonitorDiscoveryTests
             $"Expected {requests} requests after the file notification.");
 
     [Fact]
-    public void WatcherFindsNewAndPreviouslyOldLogsWithoutPeriodicFullScans()
+    public void WatcherFindsNewAndPreviouslyOldLogsBeforeTheHealthSweep()
     {
         using var home = new Home();
         var old = Path.Combine(home.Sessions, "old.jsonl"); Write(old, "old");
         File.SetLastWriteTimeUtc(old, Day.AddDays(-3).UtcDateTime);
         using var monitor = new AgentSpeedMonitor(home.Root);
         Assert.Equal(0, monitor.Read(At(5), Day).Requests);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
-        for (var second = 6; second < 100; second++) monitor.Read(At(second), Day, options: AgentSpeedSnapshotOptions.Live);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
         Write(Path.Combine(home.Sessions, "new.jsonl"), "new");
         Eventually(monitor, 1, 100);
         File.AppendAllText(old, Response("old-extra"));
         Eventually(monitor, 3, 101); // The older prefix is now eligible too.
-        Assert.Equal(1, monitor.FullDiscoveryCount);
     }
 
     [Fact]
@@ -51,45 +47,43 @@ public sealed class AgentSpeedMonitorDiscoveryTests
         Directory.Move(destination, Path.Combine(home.Archive, "moved"));
         Write(Path.Combine(home.Archive, "moved", "nested", "c.jsonl"), "c");
         Eventually(monitor, 3, 11);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
         Directory.Delete(Path.Combine(home.Archive, "moved"), true);
         Assert.True(SpinWait.SpinUntil(() => monitor.Read(At(12), Day).Agents.Count == 0, TimeSpan.FromSeconds(4)));
         Assert.Equal(3, monitor.Read(At(13), Day).Requests); // Deleting logs retains already observed usage.
     }
 
     [Fact]
-    public void WatcherFailureAndHealthSweepRecoverMissedDiscoveries()
+    public async Task NewDayAndWatcherFailureRecoverLogsBeforeTheNextWatcherCheck()
     {
-        using var home = new Home();
-        using var monitor = new AgentSpeedMonitor(home.Root, watchFileSystem: false);
-        Assert.Equal(0, monitor.Read(At(5), Day).Requests);
-        Write(Path.Combine(home.Sessions, "missed.jsonl"), "missed");
-        Assert.Equal(0, monitor.Read(At(6), Day).Requests);
-        Assert.Equal(1, monitor.Read(At(10), Day).Requests); // Five-second fallback when watching is unavailable.
-        Write(Path.Combine(home.Sessions, "error.jsonl"), "error");
-        monitor.NotifyWatcherError(home.Sessions);
-        Assert.Equal(2, monitor.Read(At(11), Day).Requests);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
-        monitor.Read(At(305), Day);
-        Assert.Equal(2, monitor.FullDiscoveryCount); // Periodic reconciliation remains available.
-        monitor.Read(Day.AddDays(1), Day.AddDays(1));
-        Assert.Equal(3, monitor.FullDiscoveryCount);
+        using var home = new Home(createArchive: false);
+        using var monitor = new AgentSpeedMonitor(home.Root);
+        Assert.Equal(0, monitor.Read(At(-0.5), Day.AddDays(-1)).Requests);
+        Write(Path.Combine(home.Archive, "midnight.jsonl"), "midnight");
+        Assert.Equal(1, monitor.Read(At(4), Day).Requests);
+
+        // Deleting an empty watched directory raises FileSystemWatcher.Error on Windows.
+        // The next read must pick up its replacement without waiting for the five-second sweep.
+        if (!OperatingSystem.IsWindows()) return;
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        monitor.Changed += (_, _) => changed.TrySetResult();
+        Directory.Delete(home.Sessions);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        Write(Path.Combine(home.Sessions, "recovered.jsonl"), "recovered");
+        Assert.Equal(2, monitor.Read(At(5), Day).Requests);
     }
 
     [Fact]
-    public void HealthSweepFindsFilesEvenWhenAHealthyWatcherSilentlyMissesNotifications()
+    public void HealthSweepFindsLogsWhenTheWatchedDirectoryIsReplaced()
     {
         using var home = new Home();
         using var monitor = new AgentSpeedMonitor(home.Root);
         monitor.Read(At(5), Day);
-        var watchers = (Dictionary<string, FileSystemWatcher>)typeof(AgentSpeedMonitor)
-            .GetField("watchers", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(monitor)!;
-        foreach (var watcher in watchers.Values) watcher.EnableRaisingEvents = false;
+        // The existing watcher follows the old directory, not its replacement.
+        Directory.Move(home.Sessions, Path.Combine(home.Root, "previous-sessions"));
         Write(Path.Combine(home.Sessions, "lost-notification.jsonl"), "lost");
         Assert.Equal(0, monitor.Read(At(20), Day).Requests);
         Assert.Equal(0, monitor.Read(At(304), Day).Requests);
         Assert.Equal(1, monitor.Read(At(305), Day).Requests);
-        Assert.Equal(2, monitor.FullDiscoveryCount);
     }
 
     [Fact]
@@ -105,18 +99,17 @@ public sealed class AgentSpeedMonitorDiscoveryTests
             { ts = At(5), type = "model.response.completed", request_id = "r", data = new { model = "qoder", output_tokens = 500, input_tokens = 1000 } }) + "\n");
         Eventually(monitor, 1);
         Assert.Equal(100, monitor.Read(At(10), Day).Average);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
     }
 
     [Fact]
-    public void RootsCreatedAfterStartupAreFoundWithoutRescanningTheHealthyRoot()
+    public void RootsCreatedAfterStartupAreFoundOnTheNextWatcherCheck()
     {
         using var home = new Home(createArchive: false);
         using var monitor = new AgentSpeedMonitor(home.Root);
         monitor.Read(At(5), Day);
         Write(Path.Combine(home.Archive, "late.jsonl"), "late");
+        Assert.Equal(0, monitor.Read(At(9), Day).Requests);
         Assert.Equal(1, monitor.Read(At(10), Day).Requests);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         Assert.Throws<OperationCanceledException>(() => monitor.Read(At(11), Day, canceled.Token));
         Assert.Equal(1, monitor.Read(At(12), Day).Requests);
@@ -137,7 +130,6 @@ public sealed class AgentSpeedMonitorDiscoveryTests
         Assert.Equal(0, monitor.Read(At(5), Day).Requests);
         File.SetLastWriteTimeUtc(latest, DateTime.UtcNow);
         Eventually(monitor, 1);
-        Assert.Equal(1, monitor.FullDiscoveryCount);
     }
 
     private sealed class Home : IDisposable

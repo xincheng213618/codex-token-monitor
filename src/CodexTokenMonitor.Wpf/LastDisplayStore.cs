@@ -9,7 +9,6 @@ internal static class LastDisplayStore
     private static readonly JsonSerializerOptions JsonOptions = new();
     private static readonly object SyncRoot = new();
     private static readonly SemaphoreSlim WriteGate = new(1, 1);
-    private static readonly AsyncLocal<WriteTestHooks?> TestHooks = new();
     private static LastDisplaySnapshot? pendingSnapshot;
     private static CancellationTokenSource? pendingSave;
     private static long saveVersion;
@@ -55,13 +54,6 @@ internal static class LastDisplayStore
         _ = SaveLaterAsync(snapshot, version, cts.Token);
     }
 
-    public static void Flush()
-    {
-        // Compatibility for non-async callers. Both the writer and this flush
-        // release their gate independently of any UI SynchronizationContext.
-        FlushAsync().GetAwaiter().GetResult();
-    }
-
     public static async Task FlushAsync(CancellationToken cancellationToken = default)
     {
         lock (SyncRoot)
@@ -100,7 +92,7 @@ internal static class LastDisplayStore
     {
         try
         {
-            await (TestHooks.Value?.DebounceDelay(token) ?? Task.Delay(500, token)).ConfigureAwait(false);
+            await Task.Delay(500, token).ConfigureAwait(false);
             await WriteGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -127,28 +119,7 @@ internal static class LastDisplayStore
 
     private static void WriteSnapshot(LastDisplaySnapshot snapshot)
     {
-        TestHooks.Value?.BeforeWrite();
-        WriteState(FromSnapshot(snapshot));
-    }
-
-    // Test scheduling is local to the caller's execution context. The hooks
-    // allow a writer to pause while owning its gate without timing-based sleeps.
-    internal static IDisposable PushWriteTestHooks(Func<CancellationToken, Task> debounceDelay, Action beforeWrite)
-    {
-        var previous = TestHooks.Value;
-        TestHooks.Value = new WriteTestHooks(debounceDelay, beforeWrite);
-        return new WriteTestHookScope(previous);
-    }
-
-    private sealed record WriteTestHooks(Func<CancellationToken, Task> DebounceDelay, Action BeforeWrite);
-
-    private sealed class WriteTestHookScope(WriteTestHooks? previous) : IDisposable
-    {
-        public void Dispose() => TestHooks.Value = previous;
-    }
-
-    private static void WriteState(LastDisplayState state)
-    {
+        var state = FromSnapshot(snapshot);
         try
         {
             var path = GetPath();

@@ -478,7 +478,8 @@ internal sealed class ZCodeQuotaReader
     private readonly Func<string?> locateAppVersion;
     private readonly Func<HttpMessageInvoker> createHttpSender;
     private readonly Func<CancellationToken, ZCodeQuotaPlan?> readCodingPlan;
-    private readonly TimeSpan requestTimeout;
+    private readonly TimeProvider timeProvider;
+    internal TimeSpan RequestTimeout { get; }
     private HttpMessageInvoker? cachedHttpSender;
     private DateTimeOffset lastAttemptUtc = DateTimeOffset.MinValue;
     private ZCodeQuotaSnapshot? cachedSnapshot;
@@ -491,7 +492,8 @@ internal sealed class ZCodeQuotaReader
         Func<string?>? locateAppVersion = null,
         Func<HttpMessageInvoker>? createHttpSender = null,
         TimeSpan? requestTimeout = null,
-        Func<CancellationToken, ZCodeQuotaPlan?>? readCodingPlan = null)
+        Func<CancellationToken, ZCodeQuotaPlan?>? readCodingPlan = null,
+        TimeProvider? timeProvider = null)
     {
         this.locateCredentialsFile = locateCredentialsFile ?? LocateCredentialsFile;
         this.locateDeviceMidFile = locateDeviceMidFile ?? LocateDeviceMidFile;
@@ -501,22 +503,8 @@ internal sealed class ZCodeQuotaReader
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         }));
         this.readCodingPlan = readCodingPlan ?? (token => ZCodeCodingPlanReader.Shared.ReadCurrent(token));
-        this.requestTimeout = requestTimeout ?? DefaultRequestTimeout;
-    }
-
-    /// <summary>
-    /// A property on purpose: the <see cref="Shared"/> singleton is initialized
-    /// before any other static field of this type, so a static readonly field
-    /// here would be captured as TimeSpan.Zero by that first construction.
-    /// </summary>
-    private static TimeSpan DefaultRequestTimeout => TimeSpan.FromSeconds(15);
-
-    /// <summary>Effective per-request timeout, surfaced for tests and diagnostics.</summary>
-    internal TimeSpan RequestTimeout => requestTimeout;
-
-    public ZCodeQuotaSnapshot? ReadCurrent(CancellationToken cancellationToken = default)
-    {
-        return ReadCurrentResult(cancellationToken).Snapshot;
+        this.timeProvider = timeProvider ?? TimeProvider.System;
+        RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
     }
 
     /// <summary>
@@ -534,7 +522,7 @@ internal sealed class ZCodeQuotaReader
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
-            var nowUtc = DateTimeOffset.UtcNow;
+            var nowUtc = timeProvider.GetUtcNow();
             if (nowUtc - lastAttemptUtc < CacheDuration())
             {
                 return new ZCodeQuotaReadResult(cachedSnapshot, cachedFailure);
@@ -572,23 +560,12 @@ internal sealed class ZCodeQuotaReader
         }
     }
 
-    /// <summary>Forgets the cached attempt so the next read hits the network again; keeps the last good snapshot for 429 reuse.</summary>
-    internal void ResetCacheForTests()
-    {
-        lock (syncRoot)
-        {
-            lastAttemptUtc = DateTimeOffset.MinValue;
-            cachedSnapshot = null;
-            cachedFailure = null;
-        }
-    }
-
     /// <summary>
     /// How long the next attempt waits after the last one. A server-provided
     /// Retry-After extends the failure window, capped so a bogus header cannot
     /// freeze the panel for hours.
     /// </summary>
-    internal TimeSpan CacheDuration()
+    private TimeSpan CacheDuration()
     {
         if (cachedSnapshot is not null)
         {
@@ -600,7 +577,7 @@ internal sealed class ZCodeQuotaReader
             : FailureCacheDuration;
     }
 
-    private static TimeSpan? ReadRetryAfter(HttpResponseMessage response)
+    private TimeSpan? ReadRetryAfter(HttpResponseMessage response)
     {
         var header = response.Headers.RetryAfter;
         if (header is null)
@@ -613,7 +590,8 @@ internal sealed class ZCodeQuotaReader
             return delta > TimeSpan.Zero ? delta : null;
         }
 
-        return header.Date is { } date && date > DateTimeOffset.UtcNow ? date - DateTimeOffset.UtcNow : null;
+        var now = timeProvider.GetUtcNow();
+        return header.Date is { } date && date > now ? date - now : null;
     }
 
     private ZCodeQuotaReadResult ReadCurrentUncached(CancellationToken cancellationToken)
@@ -639,7 +617,7 @@ internal sealed class ZCodeQuotaReader
         // A hung connection must not occupy the panel's refresh slot for the
         // HttpClient default of 100 seconds; bound it well below the cache cycle.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(requestTimeout);
+        timeoutCts.CancelAfter(RequestTimeout);
         try
         {
             response = GetHttpSender().SendAsync(request, timeoutCts.Token).GetAwaiter().GetResult();
@@ -654,7 +632,7 @@ internal sealed class ZCodeQuotaReader
             request.Dispose();
             return new ZCodeQuotaReadResult(null, new ZCodeQuotaFailure(
                 ZCodeQuotaFailureKind.NetworkError,
-                Message: $"请求超时（{requestTimeout.TotalSeconds:N0} 秒）"));
+                Message: $"请求超时（{RequestTimeout.TotalSeconds:N0} 秒）"));
         }
         catch (Exception ex)
         {
@@ -670,7 +648,7 @@ internal sealed class ZCodeQuotaReader
                 // A rate-limited call should not blank out a recently observed
                 // balance; the snapshot carries its own timestamp for staleness.
                 if ((int)response.StatusCode == 429 && lastGoodSnapshot is not null &&
-                    BeijingClock.Now - lastGoodSnapshot.SnapshotLocal <= StaleSnapshotReuseDuration)
+                    timeProvider.GetUtcNow() - lastGoodSnapshot.SnapshotLocal <= StaleSnapshotReuseDuration)
                 {
                     return new ZCodeQuotaReadResult(lastGoodSnapshot, null);
                 }
@@ -698,7 +676,7 @@ internal sealed class ZCodeQuotaReader
                 return new ZCodeQuotaReadResult(null, new ZCodeQuotaFailure(ZCodeQuotaFailureKind.NetworkError, Message: ex.Message));
             }
 
-            var snapshot = ZCodeQuotaParser.Parse(json, BeijingClock.Now);
+            var snapshot = ZCodeQuotaParser.Parse(json, timeProvider.GetUtcNow().ToOffset(CodexUsageReader.BeijingOffset));
             snapshot = MergeCodingPlan(snapshot, timeoutCts.Token);
             return snapshot is not null
                 ? new ZCodeQuotaReadResult(snapshot, null)
@@ -735,7 +713,7 @@ internal sealed class ZCodeQuotaReader
 
         return snapshot is { } existing
             ? existing with { Plans = existing.Plans.Concat(new[] { codingPlan }).ToList() }
-            : new ZCodeQuotaSnapshot(BeijingClock.Now, new[] { codingPlan }, null);
+            : new ZCodeQuotaSnapshot(timeProvider.GetUtcNow().ToOffset(CodexUsageReader.BeijingOffset), new[] { codingPlan }, null);
     }
 
     private HttpMessageInvoker GetHttpSender()

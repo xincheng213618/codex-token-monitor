@@ -23,7 +23,7 @@ internal sealed class ZCodeCodingPlanReader
 
     private readonly Func<string> locateCredentialsFile;
     private readonly Func<HttpMessageInvoker> createHttpSender;
-    private readonly TimeSpan requestTimeout;
+    internal TimeSpan RequestTimeout { get; }
     private HttpMessageInvoker? cachedHttpSender;
 
     public ZCodeCodingPlanReader(
@@ -36,18 +36,8 @@ internal sealed class ZCodeCodingPlanReader
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         }));
-        this.requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+        RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
     }
-
-    /// <summary>
-    /// A property on purpose: the <see cref="Shared"/> singleton is initialized
-    /// before the other static fields of this type, so a static readonly field
-    /// here would be captured as TimeSpan.Zero by that first construction.
-    /// </summary>
-    private static TimeSpan DefaultRequestTimeout => TimeSpan.FromSeconds(15);
-
-    /// <summary>Effective per-request timeout, surfaced for tests and diagnostics.</summary>
-    internal TimeSpan RequestTimeout => requestTimeout;
 
     /// <summary>
     /// The coding plan as a selectable plan, or null when the desktop app has
@@ -69,7 +59,7 @@ internal sealed class ZCodeCodingPlanReader
             request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {account.ApiKey}");
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(requestTimeout);
+            timeoutCts.CancelAfter(RequestTimeout);
             using var response = GetHttpSender()
                 .SendAsync(request, timeoutCts.Token)
                 .GetAwaiter()
