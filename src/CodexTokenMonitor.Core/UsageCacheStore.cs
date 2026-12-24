@@ -392,7 +392,18 @@ internal sealed partial class UsageCacheStore
         }
 
         bucket.NormalizeInPlace();
+        if (DeepSeekPricingSchedule.IsHoliday(date)) ClearCachedPeakUsage(bucket);
         return true;
+    }
+
+    // Older complete Beijing-day aggregates counted weekday holidays as peak.
+    // Repair the derived counters on read, without rescanning or replacing logs.
+    private static void ClearCachedPeakUsage(TokenUsageBucket bucket)
+    {
+        bucket.PeakInputTokens = bucket.PeakCachedInputTokens = 0;
+        bucket.PeakCacheWriteInputTokens = bucket.PeakOutputTokens = 0;
+        foreach (var model in bucket.ModelUsage.Values) ClearCachedPeakUsage(model);
+        foreach (var tier in bucket.ServiceTierUsage.Values) ClearCachedPeakUsage(tier);
     }
 
     public IReadOnlyList<TokenUsageBucket> ReadDetailRows(
@@ -484,6 +495,7 @@ internal sealed partial class UsageCacheStore
             var bucket = ToBucket(record);
             record.IsValid = IsNormalizedBucket(bucket);
             bucket.NormalizeInPlace();
+            if (DeepSeekPricingSchedule.IsHoliday(date)) ClearCachedPeakUsage(bucket);
             CopyBucketCounters(bucket, record);
             if (!record.IsValid)
             {

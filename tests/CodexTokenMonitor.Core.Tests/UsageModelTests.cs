@@ -284,10 +284,16 @@ public sealed class UsageModelTests
     [Theory]
     [InlineData(2026, 8, 22)]
     [InlineData(2026, 8, 23)]
-    public void DeepSeekSchedule_TreatsWeekendHoursAsOffPeak(int year, int month, int day)
+    [InlineData(2026, 9, 25)]
+    [InlineData(2026, 10, 1)]
+    [InlineData(2026, 10, 10)]
+    [InlineData(2027, 1, 1)]
+    [InlineData(2027, 2, 8)]
+    [InlineData(2027, 6, 9)]
+    public void DeepSeekSchedule_TreatsWeekendsAndHolidaysAsOffPeak(int year, int month, int day)
     {
         var timestamp = new DateTimeOffset(year, month, day, 10, 0, 0, TimeSpan.FromHours(8));
 
-        Assert.False(DeepSeekPricingSchedule.IsPeak(timestamp));
+        Assert.False(DeepSeekPricingSchedule.IsPeak(timestamp.ToUniversalTime()));
     }
 }

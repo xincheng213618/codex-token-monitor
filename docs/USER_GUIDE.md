@@ -146,7 +146,19 @@
 
 ## 5. 价格设置
 
-Codex 主界面的“标准 API 等价”按实际模型、Token 和现行 API 价格计算，其他模型仍用相同 Token 对比。额度估算使用独立的订阅参考基准：Sol 输入 $5 / 缓存 $0.50 / 输出 $30 每百万 Token（缓存创建 $6.25），不会因 API 促销价变成 $4 / $0.40 / $20 而降低；其他模型沿用价格库参考价。日志明确记录的 Fast / priority 再按当前 ChatGPT 倍率加权，历史周期显示 Fast 条数。额度百分比来自官方快照，订阅美元折算用于比较周期，不是官方美元余额或账单。
+Codex 主界面的“标准 API 等价”按实际模型、Token 和本机价格库计算。历史用量也按当前价格重新折算。换用卡片将同一批 Token 按所选价格档进行对比。
+
+截至 2026-12-24，[OpenAI 标准短上下文价](https://developers.openai.com/api/docs/pricing)按每百万 Token 计，单位为美元。
+
+| 模型 | 普通输入 | 缓存读取 | 30 分钟缓存写入 | 输出 |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra / GPT-6.2 Astra | 8 | 0.40 | 10 | 40 |
+| GPT-6.2 Sol / GPT-6.1 Sol | 2 | 0.10 | 2.50 | 10 |
+| GPT-6.1 Terra | 1 | 0.05 | 1.25 | 5 |
+| GPT-6 Luna | 0.10 | 0.01 | 0.125 | 0.50 |
+| GPT-5.6 Sol | 5 | 0.50 | 6.25 | 30 |
+
+额度百分比来自官方快照。美元折算用于比较周期，GPT-5.6 Sol 的订阅参考价固定为表中数值。日志明确记录速度时按[套餐内用量倍率](https://learn.chatgpt.com/docs/pricing)估算，GPT-6.2 Astra 和 Sol 的 Ultrafast 按 6 倍，GPT-6 Astra 和 GPT-6.1 Sol 按 8 倍。购买 Credits 的限时优惠和个别套餐优惠未计入。
 
 未记录速度时默认按 1x 统计，在费用提示详情中显示数量；这表示缺少速度元数据，已有 Token 不会丢弃。未知模型倍率显示“Fast 倍率待补”。更新后历史自动补扫一次；两台机器都更新并缓存完成后，再同步全部历史，可补全另一台电脑保留的速度标记，重复同步不会增加事件数量；如果原始日志没有标记，则继续按 1x。
 
@@ -157,7 +169,8 @@ Codex 主界面的“标准 API 等价”按实际模型、Token 和现行 API �
 - 新增 **GPT-6.1 Sol**（`gpt-6.1-sol`），标准短上下文（输入 ≤272K）每百万 tokens 输入 $2 / 缓存输入 $0.10 / 缓存创建 $2.50 / 输出 $10，来源为 [OpenAI 官方定价](https://developers.openai.com/api/docs/pricing)。Fast 订阅额度参考倍率为 2.5x。主界面按可用宽度展示前面的费用卡，复制摘要包含全部已选位置；未选中的模型仍按完整价格库计算实际日志费用。
 - **GPT-6.1 Terra**（`gpt-6.1-terra`）标准短上下文每百万 tokens 输入 $1 / 缓存输入 $0.05 / 30 分钟缓存创建 $1.25 / 输出 $5，Fast 订阅额度参考倍率为 2.5x，详见 [OpenAI 模型文档](https://developers.openai.com/api/docs/models/gpt-6.1-terra)。可在价格设置中选择显示位置；超过 272K 输入的 API 实际价格不同，软件使用固定短上下文参考价。
 - 默认库包含 OpenAI、DeepSeek、小米、Kimi、智谱/Z.AI、豆包、MiniMax、千问、混元、Claude、Grok 等参考档，可直接选用或修改。
-- DeepSeek V4.1 Flash / V4 Pro 的表格价格是空闲时段单价；北京时间周一至周五 `09:00–12:00`、`14:00–18:00` 自动按两倍高峰价计算，首页只显示每个模型合并后的一个金额。V4.1 Flash 当前空闲价为每百万 token：未缓存输入 ¥1、缓存命中 ¥0.02、输出 ¥4。
+- Claude Haiku 5.5 的实际用量按单次请求的输入长度分档，缓存读取和写入计入输入长度。超过 100,000 Token 时，整次请求使用长上下文档。换用卡片可分别选择两档。[Anthropic 定价](https://platform.claude.com/docs/en/about-claude/pricing)
+- DeepSeek V4.1 Flash / V4 Pro 的表格价格是空闲时段单价。北京时间周一至周五 `09:00–12:00`、`14:00–18:00` 自动按两倍高峰价计算。周末和已内置的 [2026 年](https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html)、[2027 年](https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm)放假日期全天使用空闲价。V4.1 Flash 每百万 Token 空闲价为未缓存输入 ¥1、缓存命中 ¥0.02、输出 ¥4。
 
 ## 6. 套餐设置
 

@@ -194,27 +194,51 @@ public sealed class PriceSettingsTests
     }
 
     [Fact]
+    public void CurrentCatalogUpgradeKeepsManualRatesAndSlotsAndFillsKnownZeroAliases()
+    {
+        var settings = PriceSettingsStore.Defaults();
+        var dsh = settings.DshPresets.Single(p => p.ModelId == "deepseek-v4-flash");
+        dsh.CachedInput = .123m;
+        var gemini = settings.GeminiPresets;
+        gemini.RemoveAll(p => p.ModelId == "gemini-helium");
+        Assert.Equal(1, CodexModelCost.AddMissingGeminiPresets(settings, ["gemini-helium-tiered-high"]));
+        var key = gemini.Last().SelectionKey;
+        settings.SetDisplaySlotsForGroup(PricePresetGroups.Gemini, ["", key, dsh.SelectionKey]);
+        var migrated = PriceSettingsStore.Normalize(settings);
+        Assert.Equal(settings.DisplaySlotsForGroup(PricePresetGroups.Gemini), migrated.DisplaySlotsForGroup(PricePresetGroups.Gemini));
+        Assert.Equal(.123m, migrated.DshPresets.Single(p => p.ModelId == dsh.ModelId).CachedInput);
+        Assert.Equal(.075m, migrated.GeminiPresets.Single(p => p.SelectionKey == key).CachedInput);
+        Assert.Single(migrated.GeminiPresets, p => p.ModelId == "gemini-helium");
+        gemini.Last().Output = 42m;
+        Assert.Equal(42m, PriceSettingsStore.Normalize(settings).GeminiPresets.Single(p => p.SelectionKey == key).Output);
+    }
+
+    [Fact]
     public void OfficialRefreshUpdatesOldBuiltInsAndPreservesEditedPrices()
     {
-        var settings = new PriceSettings();
+        var settings = new PriceSettings
+        {
+            GptUncachedInputPerMillion = 4m, GptCachedInputPerMillion = .4m,
+            GptCacheWriteInputPerMillion = 5m, GptOutputPerMillion = 20m
+        };
         var sol = settings.CodexPresets.Single(p => p.Model == "GPT-5.6 Sol");
-        sol.UncachedInput = 5m; sol.CachedInput = .5m; sol.Output = 30m; sol.CacheWriteInput = 6.25m;
-        sol.Source = "OpenAI API Pricing";
-        var refreshed = PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model);
-        Assert.Equal(4m, refreshed.UncachedInput);
-        Assert.Equal(.4m, refreshed.CachedInput);
-        Assert.Equal(20m, refreshed.Output);
-        Assert.Equal(5m, refreshed.CacheWriteInput);
-        sol.Source = "OpenAI Help Center GPT-5.6 preview";
-        sol.ModelId = "gpt-5.6-sol";
-        Assert.Equal(4m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).UncachedInput);
-        sol.Source = "OpenAI API Pricing"; sol.ModelId = "";
+        sol.UncachedInput = 4m; sol.CachedInput = .4m; sol.Output = 20m; sol.CacheWriteInput = 5m;
+        sol.Source = PricePreset.OpenAiPriceSource;
+        sol.ModelId = "";
+        var normalized = PriceSettingsStore.Normalize(settings);
+        var refreshed = normalized.CodexPresets.Single(p => p.Model == sol.Model);
+        Assert.Equal((5m, .5m, 6.25m, 30m),
+            (refreshed.UncachedInput, refreshed.CachedInput, refreshed.EffectiveCacheWriteInput, refreshed.Output));
+        Assert.Equal(PricePreset.OpenAiStandardSource, refreshed.Source);
+        Assert.Equal(6.25m, normalized.ToGptProfile().CacheWriteInputPerMillion);
+        Assert.Equal(30m, normalized.ToGptProfile().OutputPerMillion);
+        Assert.Equal(refreshed.ToProfile(), PriceSettingsStore.Normalize(normalized).CodexPresets.Single(p => p.Model == sol.Model).ToProfile());
         sol.Output = 29m;
         Assert.Equal(29m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).Output);
-        sol.Output = 30m; sol.Source = "用户报价";
-        Assert.Equal(30m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).Output);
-        sol.Source = "OpenAI API Pricing"; sol.ModelId = "custom-sol";
-        Assert.Equal(30m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).Output);
+        sol.Output = 20m; sol.Source = "用户报价";
+        Assert.Equal(20m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).Output);
+        sol.Source = PricePreset.OpenAiPriceSource; sol.ModelId = "custom-sol";
+        Assert.Equal(20m, PriceSettingsStore.Normalize(settings).CodexPresets.Single(p => p.Model == sol.Model).Output);
     }
 
     [Fact]
@@ -244,6 +268,9 @@ public sealed class PriceSettingsTests
 
     [Theory]
     [InlineData("OpenAI", "GPT-6.3 Astra", "gpt-6.3-astra", 8, .40, 10, 40)]
+    [InlineData("OpenAI", "GPT-6.3 Astra Law", "gpt-6.3-astra-law", 8, .40, 10, 40)]
+    [InlineData("OpenAI", "GPT-5.6 Sol", "gpt-5.6-sol", 5, .50, 6.25, 30)]
+    [InlineData("OpenAI", "GPT-6 Astra", "gpt-6-astra", 10, 1, 12.5, 50)]
     [InlineData("OpenAI", "GPT-6.2 Sol", "gpt-6.2-sol", 2, .10, 2.50, 10)]
     [InlineData("OpenAI", "GPT-6.2 Astra", "gpt-6.2-astra", 8, .40, 10, 40)]
     [InlineData("OpenAI", "GPT-6.1 Sol", "gpt-6.1-sol", 2, .10, 2.50, 10)]
@@ -252,6 +279,12 @@ public sealed class PriceSettingsTests
     [InlineData("OpenAI", "GPT-6 Luna", "gpt-6-luna", .10, .01, .125, .50)]
     [InlineData("Claude", "Fable 5.1 API", "claude-fable-5-1", 10, .25, 12.50, 50)]
     [InlineData("Claude", "Fable 5.2 API", "claude-fable-5-2", 8, .20, 10, 40)]
+    [InlineData("Claude", "Opus 5.6 API", "claude-opus-5-6", 4, .20, 5, 20)]
+    [InlineData("Claude", "Sonnet 5.6 API", "claude-sonnet-5-6", 2, .10, 2.5, 10)]
+    [InlineData("Claude", "Sonnet 5.5 API", "claude-sonnet-5-5", 2, .10, 2.5, 10)]
+    [InlineData("Claude", "Haiku 5.5 API <=100K", "claude-haiku-5-5", .10, .01, .125, .5)]
+    [InlineData("Kimi（月之暗面）", "K3.1 Pro HighSpeed", "kimi-k3.1-pro-highspeed", 4, .20, 4, 20)]
+    [InlineData("Kimi（月之暗面）", "K3.2 Flash", "kimi-k3.2-flash", .30, .006, .30, 1.20)]
     [InlineData("Claude", "Opus 5.5 API", "claude-opus-5-5", 4, .20, 5, 20)]
     [InlineData("Claude", "Opus 5 API", "claude-opus-5", 5, .50, 6.25, 25)]
     [InlineData("Claude", "Sonnet 5 API", "claude-sonnet-5", 2, .20, 2.50, 10)]
@@ -287,7 +320,7 @@ public sealed class PriceSettingsTests
 
         Assert.Equal(21, normalized.DisplayOrderVersion);
         Assert.Equal("GPT-6.3 Astra", normalized.CodexPresets[0].Model);
-        Assert.Equal("Fable 5.1 API", normalized.ClaudeCodePresets[0].Model);
+        Assert.Equal("Fable 5.2 API", normalized.ClaudeCodePresets[0].Model);
         Assert.Equal(3m, normalized.ClaudeCodePresets.Single(item => item.Model == "Fable 5 API").CachedInput);
         Assert.Equal("用户报价", normalized.ClaudeCodePresets.Single(item => item.Model == "Fable 5 API").Source);
         Assert.Single(normalized.CodexPresets, item => item.ModelId == "gpt-6-sol");
@@ -308,7 +341,7 @@ public sealed class PriceSettingsTests
     }
 
     [Theory]
-    [InlineData("GPT-5.6 Sol", 5)]
+    [InlineData("GPT-5.6 Sol", 6.25)]
     [InlineData("GPT-5.6 Terra", 2.5)]
     [InlineData("GPT-5.6 Luna", .25)]
     public void Defaults_IncludeOpenAiCacheWritePricing(string model, double cacheWrite)
@@ -514,7 +547,7 @@ public sealed class PriceSettingsTests
 
     [Theory]
     [InlineData("Codex", "OpenAI", "GPT-6.3 Astra")]
-    [InlineData("Claude Code", "Claude", "Fable 5.1 API")]
+    [InlineData("Claude Code", "Claude", "Fable 5.2 API")]
     [InlineData("WorkBuddy", "Kimi（月之暗面）", "K3")]
     public void Defaults_PromoteNewestModelForRelevantSource(string group, string provider, string model)
     {

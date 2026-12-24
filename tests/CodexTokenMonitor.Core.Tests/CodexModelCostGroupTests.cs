@@ -13,6 +13,58 @@ public sealed class CodexModelCostGroupTests
         return bucket;
     }
 
+    [Theory]
+    [InlineData("Claude Code", "claude-opus-4-8", "$", 5)]
+    [InlineData("Claude Code", "anthropic/claude-sonnet-5-6", "$", 2)]
+    [InlineData("Gemini", "gemini-4-hydrogen-tiered-high", "$", 1.5)]
+    [InlineData("Gemini", "gemini-helium-extra-high", "$", 1.5)]
+    [InlineData("Gemini", "gemini-3.6-flash-preview", "$", .75)]
+    [InlineData("ZCode", "GLM-5.4", "¥", 8)]
+    [InlineData("ZCode", "GLM-5.3", "¥", 8)]
+    [InlineData("ZCode", "zai/glm-5-3", "¥", 8)]
+    [InlineData("ZCode", "glm-5.3-flashx", "¥", 2)]
+    [InlineData("WorkBuddy", "hy4-free", "¥", 6)]
+    [InlineData("WorkBuddy", "hy4-flash", "¥", .5)]
+    [InlineData("WorkBuddy", "tencent/hy4", "¥", 6)]
+    [InlineData("WorkBuddy", "doubao-seed-2.1-turbo", "¥", 3)]
+    [InlineData("Kimi", "k3.1-pro-highspeed", "$", 4)]
+    [InlineData("Kimi", "kimi-k3.2-flash", "$", .30)]
+    [InlineData("Kimi", "kimi-k3", "$", 3)]
+    [InlineData("Qoder", "qwen4-max", "¥", 10)]
+    [InlineData("Qoder", "MiniMax-M4-Highspeed", "$", 1.6)]
+    [InlineData("Qoder", "MiniMax-M3.1-Flash", "$", .15)]
+    [InlineData("Qoder", "grok-4.7", "$", 2)]
+    [InlineData("ZCode", "mimo-v2.6-flash", "¥", 1)]
+    public void ActualModelUsesCatalogPriceForLogId(string group, string model, string currency, double input)
+    {
+        var cost = CodexModelCost.Estimate(Bucket(model, 1_000_000), group);
+        Assert.True(cost.IsComplete);
+        Assert.Equal(currency, cost.CurrencySymbol);
+        Assert.Equal((decimal)input, cost.KnownCost);
+    }
+
+    [Fact]
+    public void Haiku55PricesWholeRequestsByInputIncludingCacheReadsAndWrites()
+    {
+        var start = new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.FromHours(8));
+        const string model = "claude-haiku-5-5";
+        var shortRow = new TokenUsageBucket { StartLocal = start };
+        shortRow.Add(new TokenUsageEvent(start, 100_000, 80_000, 1_000, 0, 101_000,
+            CacheWriteInputTokens: 10_000, ModelId: model));
+        var longRow = new TokenUsageBucket { StartLocal = start };
+        longRow.Add(new TokenUsageEvent(start.AddMinutes(1), 100_001, 80_000, 1_000, 0, 101_001,
+            CacheWriteInputTokens: 10_000, ModelId: model));
+        var combined = new TokenUsageBucket();
+        combined.MergeFrom(shortRow);
+        combined.MergeFrom(longRow);
+        var actual = CodexModelCost.Estimate(combined, PricePresetGroups.ClaudeCode);
+        Assert.Equal(0, combined.LongContextEvents);
+        Assert.Equal(1, combined.ModelUsage[model].LongContextEvents);
+        Assert.Equal(.00355m + .0177505m, actual.CompleteCost);
+        Assert.Equal(actual.CompleteCost, actual.QuotaEquivalentCost);
+        Assert.Equal(.0071001m, combined.EstimateCost(PricePreset.Defaults().Single(p => p.ModelId == model).ToProfile()));
+    }
+
     [Fact]
     public void GroupEstimate_PricesGlm53FlashWithYuanRates()
     {

@@ -118,6 +118,7 @@ internal static class CodexModelCost
     private static decimal? UltrafastQuotaMultiplier(string modelId) => ModelKey(modelId) switch
     {
         "gpt-6.2-sol" or "gpt-6.2-astra" => 6m,
+        "gpt-6-astra" or "gpt-6.1-sol" => 8m,
         _ => null
     };
     public const string PlaceholderPriceSource = "新模型默认 0x（待填写）；当前按 0 费用统计";
@@ -163,8 +164,16 @@ internal static class CodexModelCost
         {
             TryFindPrice(prices, model, out var preset);
             var pending = IsPending(preset);
-            decimal? amount = pending ? null : tokens.EstimateCost(preset!.ToProfile());
-            var quotaProfile = pending ? null : CodexSubscriptionPricing.GetProfile(model, preset!.ToProfile());
+            var apiProfile = pending ? null : preset!.ToProfile();
+            decimal? amount = apiProfile is null ? null : tokens.EstimateCost(apiProfile);
+            if (apiProfile is not null && tokens.LongContextEvents > 0 && preset!.Provider == "Claude" &&
+                ModelKey(model) == "claude-haiku-5-5" &&
+                prices.TryGetValue(NormalizeModelId(PricePreset.Haiku55Long), out var longRate) &&
+                !IsPending(longRate) && longRate.CurrencySymbol == preset.CurrencySymbol && longRate.UnitLabel == preset.UnitLabel)
+            {
+                amount = EstimateByContext(tokens, apiProfile, longRate.ToProfile());
+            }
+            var quotaProfile = apiProfile is null ? null : CodexSubscriptionPricing.GetProfile(model, apiProfile);
             foreach (var (tier, tierUsage) in tokens.ServiceTierUsage)
             {
                 var fast = IsFastTier(tier);
@@ -202,7 +211,7 @@ internal static class CodexModelCost
                 pending ? "" : preset!.UnitLabel));
             if (amount is null) continue;
             AddCostTotal(costTotals, preset!.CurrencySymbol, preset.UnitLabel, amount.Value);
-            var quotaAmount = tokens.EstimateCost(quotaProfile!);
+            var quotaAmount = ReferenceEquals(apiProfile, quotaProfile) ? amount.Value : tokens.EstimateCost(quotaProfile!);
             quotaBaseCost = AddCosts(quotaBaseCost, quotaAmount);
             pricedTokens = TokenCountMath.AddNonNegative(pricedTokens, tokens.TotalTokens);
             pricedEvents = TokenCountMath.AddNonNegative(pricedEvents, tokens.Events);
@@ -223,6 +232,27 @@ internal static class CodexModelCost
             UnknownFastRateEvents = unknownFastRateEvents,
             UnknownUltrafastRateEvents = unknownUltrafastRateEvents
         };
+    }
+
+    private static decimal EstimateByContext(TokenUsageBucket tokens, PriceProfile standard, PriceProfile extended)
+    {
+        // A long request pays the higher rate for its entire prompt and output.
+        // Compute disjoint subsets so customized prices can also be lower.
+        var longUsage = new TokenUsageBucket
+        {
+            InputTokens = tokens.LongContextInputTokens,
+            CachedInputTokens = tokens.LongContextCachedInputTokens,
+            CacheWriteInputTokens = tokens.LongContextCacheWriteInputTokens,
+            OutputTokens = tokens.LongContextOutputTokens
+        };
+        var shortUsage = new TokenUsageBucket
+        {
+            InputTokens = tokens.InputTokens - longUsage.InputTokens,
+            CachedInputTokens = tokens.CachedInputTokens - longUsage.CachedInputTokens,
+            CacheWriteInputTokens = tokens.CacheWriteInputTokens - longUsage.CacheWriteInputTokens,
+            OutputTokens = tokens.OutputTokens - longUsage.OutputTokens
+        };
+        return AddCosts(shortUsage.EstimateCost(standard), longUsage.EstimateCost(extended));
     }
 
     internal static decimal AddCosts(decimal total, decimal amount) =>
@@ -263,8 +293,13 @@ internal static class CodexModelCost
             // The harness reports its own short route id ("deepseek-flash",
             // "deepseek-pro") while the price catalog and older transcripts use
             // the model's published API id, so pricing needs the alias to hit.
-            "deepseek-flash" => "deepseek-v4-flash",
-            "deepseek-pro" => "deepseek-v4-pro",
+            "deepseek-flash" or "deepseek-v4.1-flash" or "deepseek-v4.1-flash-1214" or
+                "deepseek-v4.1-flash-1017" or "deepseek-v4-flash-vision-exp" => "deepseek-v4-flash",
+            "deepseek-pro" or "deepseek-v4-pro-0813" => "deepseek-v4-pro",
+            "glm-5-3" => "glm-5.3",
+            "glm-5-2" => "glm-5.2",
+            "hy3-202608" => "hy3",
+            "k3" or "k3.1-pro" or "k3.1-pro-highspeed" or "k3.2-flash" => "kimi-" + value,
             "gemini-3-pro" or "gemini-3-pro-preview" => "gemini-3.1-pro-preview",
             "gemini-3-flash" => "gemini-3-flash-preview",
             _ => value
@@ -303,35 +338,40 @@ internal static class CodexModelCost
     public static string DefaultModelId(string provider, string model) =>
         string.Equals(provider, "OpenAI", StringComparison.OrdinalIgnoreCase) ? model switch
         {
-            "GPT-6.3 Astra" => "gpt-6.3-astra",
-            "GPT-6.2 Sol" => "gpt-6.2-sol",
-            "GPT-6.2 Astra" => "gpt-6.2-astra",
-            "GPT-6.1 Sol" => "gpt-6.1-sol",
-            "GPT-6.1 Terra" => "gpt-6.1-terra",
-            "GPT-6 Sol" => "gpt-6-sol",
-            "GPT-6 Luna" => "gpt-6-luna",
             "GPT-5.5 Standard Short" => "gpt-5.5",
             "GPT-5.4 Standard Short" => "gpt-5.4",
             "GPT-5.4 mini Short" => "gpt-5.4-mini",
             "GPT-5.2 Reference" => "gpt-5.2",
+            "GPT-5.5 Standard Long" or "GPT-5.5 Priority Short" => "",
+            _ when model.StartsWith("GPT-", StringComparison.OrdinalIgnoreCase) || model == "codex-auto-review"
+                => NormalizeModelId(model),
             _ => ""
         } : model switch
         {
-            "Fable 5.1 API" => "claude-fable-5-1",
-            "Fable 5.2 API" => "claude-fable-5-2",
-            "Opus 5.5 API" => "claude-opus-5-5",
-            "Opus 5 API" => "claude-opus-5",
-            "Sonnet 5 API" => "claude-sonnet-5",
+            "Haiku 5.5 API <=100K" when provider == "Claude" => "claude-haiku-5-5",
+            _ when provider == "Claude" && model.EndsWith(" API", StringComparison.Ordinal)
+                => "claude-" + NormalizeModelId(model[..^4]).Replace('.', '-'),
+            _ when provider == "Kimi（月之暗面）" && model.StartsWith("K", StringComparison.Ordinal)
+                => NormalizeModelId("kimi-" + model),
+            "GLM-5.4" or "GLM-5.3" or "GLM-5.3 FlashX" when provider == "智谱/Z.AI" => NormalizeModelId(model),
             "GLM-5.3 Flash" => "glm-5.3-flash",
             "GLM-5.2 1M" => "glm-5.2",
             "MiMo V2.5 Pro" => "mimo-v2.5-pro",
+            "MiMo V2.6 Flash" when provider == "Xiaomi" => "mimo-v2.6-flash",
+            "M3.1 Flash" or "M4" or "M4 Highspeed" when provider == "MiniMax" => "minimax-" + NormalizeModelId(model),
+            "Seed 2.1 Pro" or "Seed 2.1 Turbo" when provider == "Doubao" => "doubao-" + NormalizeModelId(model),
+            "Qwen4 Max" or "Qwen3.8 Max" or "Qwen3.8 Flash" when provider == "通义千问" => NormalizeModelId(model),
+            "Hy3" or "Hy4" or "Hy4 Preview" or "Hy4 Flash" when provider == "腾讯混元" => NormalizeModelId(model),
+            "Grok 4.7" or "Grok 4.3" when provider == "xAI" => NormalizeModelId(model),
             "V4.1 Flash" or "V4 Flash" when provider.Contains("DeepSeek", StringComparison.OrdinalIgnoreCase) => "deepseek-v4-flash",
             "V4 Pro" when provider.Contains("DeepSeek", StringComparison.OrdinalIgnoreCase) => "deepseek-v4-pro",
             "Gemini 4 Carbon" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-4-carbon",
             "Gemini 4 Argon" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-4-argon",
             "Gemini 4 Neon" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-4-neon",
             "Gemini 4 Hydrogen" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-4-hydrogen",
+            "Gemini Helium" when provider == "Google" => "gemini-helium",
             "Gemini 3.8 Flash" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-3.8-flash",
+            "Gemini 3.6 Flash" when provider == "Google" => "gemini-3.6-flash",
             "Gemini 3.5 Flash-Lite" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-3.5-flash-lite",
             "Gemini 3.1 Pro Preview" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-3.1-pro-preview",
             "Gemini 3 Flash Preview" when provider.Contains("Google", StringComparison.OrdinalIgnoreCase) => "gemini-3-flash-preview",
@@ -418,8 +458,11 @@ internal static class CodexModelCost
         var stripped = Regex.Replace(ModelKey(model), @"-preview(-.*)?$", "");
         if (stripped.StartsWith("gemini-", StringComparison.Ordinal))
         {
-            stripped = Regex.Replace(stripped, @"-(minimal|low|medium|high|extra-high|xhigh|thinking)$", "");
+            stripped = Regex.Replace(stripped, @"-(?:tiered-)?(minimal|low|medium|extra-high|high|xhigh|thinking)$", "");
         }
+        // WorkBuddy logs the free trial separately. API-equivalent cost still
+        // compares those tokens at the Hy4 list rate, unless explicitly priced.
+        if (stripped == "hy4-free") return "hy4";
         return stripped;
     }
 

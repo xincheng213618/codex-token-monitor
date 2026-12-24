@@ -171,6 +171,19 @@ public sealed class CodexModelUsageTests
         Assert.Contains("· Fast 1 条 · Ultrafast 1 条", CodexModelCost.DescribeModels(bucket));
     }
 
+    [Theory]
+    [InlineData("openai/gpt-6-astra-2026-10-01", 10)]
+    [InlineData("gpt-6.1-sol", 2)]
+    public void IncludedUltrafastUsesEightTimesStandardWithoutChangingApiPrice(string model, int rate)
+    {
+        var bucket = new TokenUsageBucket();
+        bucket.Add(new TokenUsageEvent(Day, 1_000_000, 0, 0, 0, 1_000_000, ModelId: model, ServiceTier: "ultrafast"));
+        var cost = CodexModelCost.Estimate(bucket, PricePreset.Defaults());
+        Assert.Equal(rate, cost.KnownCost);
+        Assert.Equal(rate * 8m, cost.QuotaEquivalentCost);
+        Assert.Equal(0, cost.UnknownUltrafastRateEvents);
+    }
+
     [Fact]
     public void Gpt63AstraDoesNotInheritGpt62UltrafastRate()
     {
@@ -239,7 +252,7 @@ public sealed class CodexModelUsageTests
         bucket.Add(new TokenUsageEvent(Day.AddMinutes(1), 1_000_000, 1_000_000, 0, 0, 1_000_000,
             ModelId: "gpt-5.6-sol"));
         var estimate = CodexModelCost.Estimate(bucket, PricePreset.DefaultsForGroup(PricePresetGroups.Codex));
-        Assert.Equal(.8m, estimate.KnownCost);
+        Assert.Equal(1m, estimate.KnownCost);
         Assert.Equal(1m, estimate.QuotaEquivalentCost);
         Assert.Equal(0, estimate.FastSurcharge);
         Assert.Equal(0, estimate.FastEvents);

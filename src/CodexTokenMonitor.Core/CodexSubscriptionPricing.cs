@@ -4,8 +4,8 @@ namespace CodexTokenMonitor;
 // the API rate card or an assertion that the subscription has a dollar balance.
 internal static class CodexSubscriptionPricing
 {
-    public const string Description = "订阅额度采用固定折算基准：Sol 输入 $5 / 缓存 $0.50 / 输出 $30（每百万 Token）；" +
-        "不随 API 促销降价变化。其他模型沿用价格库参考价。GPT-6.2 和 GPT-6.3 Astra 的缓存写入按未缓存输入折算，提速档另乘倍率。" +
+    public const string Description = "GPT-5.6 Sol 订阅额度按每百万 Token 输入 $5、缓存读取 $0.50、输出 $30 固定折算。" +
+        "其他模型沿用价格库参考价。GPT-6.2 和 GPT-6.3 Astra 的缓存写入按未缓存输入折算，提速档按套餐内用量倍率估算。" +
         "折算金额用于比较周期，不是官方美元余额。";
 
     public static PriceProfile GetProfile(string modelId, PriceProfile apiProfile)

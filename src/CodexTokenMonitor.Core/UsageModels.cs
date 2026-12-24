@@ -18,10 +18,24 @@ internal sealed record PriceProfile(
 
 internal static class DeepSeekPricingSchedule
 {
+    // State Council holiday periods, in Beijing dates. Makeup weekends remain
+    // off-peak under DeepSeek's Monday-to-Friday rule.
+    // https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html
+    // https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+    internal static bool IsHoliday(DateOnly date) => (date.Year, date.Month, date.Day) switch
+    {
+        (2026 or 2027, 1, <= 3) or (2026 or 2027, 5, <= 5) or (2026 or 2027, 10, <= 7) => true,
+        (2026, 2, >= 15 and <= 23) or (2026, 4, >= 4 and <= 6) or
+            (2026, 6, >= 19 and <= 21) or (2026, 9, >= 25 and <= 27) => true,
+        (2027, 2, >= 5 and <= 13) or (2027, 4, >= 3 and <= 5) or
+            (2027, 6, 9) or (2027, 9, 15) => true,
+        _ => false
+    };
+
     public static bool IsPeak(DateTimeOffset timestamp)
     {
         var beijing = timestamp.ToOffset(CodexUsageReader.BeijingOffset);
-        if (beijing.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+        if (beijing.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || IsHoliday(DateOnly.FromDateTime(beijing.Date)))
         {
             return false;
         }
@@ -35,6 +49,7 @@ internal static class DeepSeekPricingSchedule
 internal static class UsageTelemetryRules
 {
     public const long OpenAiLongContextThresholdTokens = 272_000;
+    public const long Haiku55LongContextThresholdTokens = 100_000;
 }
 
 internal static class TokenCountMath
@@ -186,14 +201,20 @@ internal class TokenUsageBucket
             {
                 ModelUsage[item.ModelId] = modelUsage = new TokenUsageBucket { StartLocal = StartLocal };
             }
+            // Keep the aggregate's historical 272K metric. Only the model's
+            // own subset is used to select a per-request tariff.
+            var threshold = item.ModelId.Contains("haiku", StringComparison.OrdinalIgnoreCase) &&
+                CodexModelCost.ModelKey(item.ModelId) == "claude-haiku-5-5"
+                ? UsageTelemetryRules.Haiku55LongContextThresholdTokens
+                : UsageTelemetryRules.OpenAiLongContextThresholdTokens;
             modelUsage.Add(item.Timestamp, item.InputTokens, item.CachedInputTokens, item.CacheWriteInputTokens,
-                item.OutputTokens, item.ReasoningOutputTokens, item.TotalTokens);
+                item.OutputTokens, item.ReasoningOutputTokens, item.TotalTokens, threshold);
             if (item.ServiceTier is { } tier)
             {
                 if (!modelUsage.ServiceTierUsage.TryGetValue(tier, out var tierUsage))
                     modelUsage.ServiceTierUsage[tier] = tierUsage = new TokenUsageBucket { StartLocal = StartLocal };
                 tierUsage.Add(item.Timestamp, item.InputTokens, item.CachedInputTokens, item.CacheWriteInputTokens,
-                    item.OutputTokens, item.ReasoningOutputTokens, item.TotalTokens);
+                    item.OutputTokens, item.ReasoningOutputTokens, item.TotalTokens, threshold);
             }
         }
     }
@@ -249,7 +270,8 @@ internal class TokenUsageBucket
         long cacheWrite,
         long output,
         long reasoning,
-        long total)
+        long total,
+        long longContextThreshold = UsageTelemetryRules.OpenAiLongContextThresholdTokens)
     {
         NormalizeInPlace();
 
@@ -278,7 +300,7 @@ internal class TokenUsageBucket
         ReasoningOutputTokens = TokenCountMath.AddNonNegative(ReasoningOutputTokens, reasoning);
         TotalTokens = TokenCountMath.AddNonNegative(TotalTokens, total);
 
-        if (input > UsageTelemetryRules.OpenAiLongContextThresholdTokens)
+        if (input > longContextThreshold)
         {
             LongContextEvents = LongContextEvents == long.MaxValue ? long.MaxValue : LongContextEvents + 1;
             LongContextInputTokens = TokenCountMath.AddNonNegative(LongContextInputTokens, input);

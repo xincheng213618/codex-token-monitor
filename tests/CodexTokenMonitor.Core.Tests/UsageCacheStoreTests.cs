@@ -6,6 +6,39 @@ namespace CodexTokenMonitor.Tests;
 public sealed class UsageCacheStoreTests
 {
     [Fact]
+    public void HolidayRead_ClearsOldPeakSubsetsWithoutChangingUsageOrLosingDetails()
+    {
+        var folder = $"CodexTokenMonitorTests-{Guid.NewGuid():N}";
+        var start = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.FromHours(8));
+        var item = new TokenUsageEvent(start.AddHours(10), 1_000_000, 0, 0, 0, 1_000_000,
+            "holiday", ModelId: "deepseek-v4.1-flash-1214", ServiceTier: "default");
+        var bucket = new TokenUsageBucket { StartLocal = start };
+        bucket.Add(item);
+        var model = Assert.Single(bucket.ModelUsage).Value;
+        bucket.PeakInputTokens = model.PeakInputTokens = model.ServiceTierUsage["default"].PeakInputTokens = 1_000_000;
+        try
+        {
+            var cache = UsageCacheStore.Load(folder);
+            cache.Put(bucket, isComplete: true, detailEvents: [item]);
+            var date = DateOnly.FromDateTime(start.Date);
+            Assert.True(cache.TryGet(date, out var daily));
+            foreach (var snapshot in new[] { daily, cache.ReadRange(start, start.AddDays(1)) })
+            {
+                Assert.Equal(0, snapshot.PeakInputTokens);
+                var restored = Assert.Single(snapshot.ModelUsage).Value;
+                Assert.Equal(0, restored.PeakInputTokens);
+                Assert.Equal(0, restored.ServiceTierUsage["default"].PeakInputTokens);
+                Assert.Equal(1m, CodexModelCost.Estimate(snapshot, PricePresetGroups.Dsh).CompleteCost);
+            }
+            Assert.Equal(item.ModelId, Assert.Single(cache.GetDetailEvents(date)).ModelId);
+        }
+        finally
+        {
+            UsageCacheStore.Delete(folder);
+        }
+    }
+
+    [Fact]
     public void CacheRoundTrip_PreservesCacheWriteCounters()
     {
         var folder = $"CodexTokenMonitorTests-{Guid.NewGuid():N}";

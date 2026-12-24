@@ -63,10 +63,10 @@ internal sealed class PriceSettings
 
     public int DisplayOrderVersion { get; set; } = 21;
     public string GptName { get; set; } = "GPT-5.6 Sol";
-    public decimal GptUncachedInputPerMillion { get; set; } = 4.00m;
-    public decimal GptCachedInputPerMillion { get; set; } = 0.40m;
-    public decimal? GptCacheWriteInputPerMillion { get; set; } = 5.00m;
-    public decimal GptOutputPerMillion { get; set; } = 20.00m;
+    public decimal GptUncachedInputPerMillion { get; set; } = 5m;
+    public decimal GptCachedInputPerMillion { get; set; } = .50m;
+    public decimal? GptCacheWriteInputPerMillion { get; set; } = 6.25m;
+    public decimal GptOutputPerMillion { get; set; } = 30m;
 
     public decimal DeepSeekUncachedInputPerMillion { get; set; } = 1.00m;
     public decimal DeepSeekCachedInputPerMillion { get; set; } = 0.02m;
@@ -198,12 +198,20 @@ internal sealed class PriceSettings
 
 internal sealed class PricePreset
 {
+    internal const string Haiku55Long = "Haiku 5.5 API >100K";
     public const string Gpt61PriceSource = "OpenAI 标准短上下文价（2026-09-30；输入 ≤272K tokens）：https://developers.openai.com/api/docs/pricing";
     public const string KimiPreviewPriceSource = "B.AI 第三方参考价（2026-09-22；非 Kimi 官方账单）：https://docs.b.ai/llmservice/models/kimi-k2.8-preview/";
     public const string OpenAiPriceSource = "OpenAI 标准价（2026-09-05）：https://developers.openai.com/api/docs/pricing";
+    internal const string OpenAiStandardSource = "OpenAI 标准短上下文价（2026-12-24，支持写入时按 30 分钟）：https://developers.openai.com/api/docs/pricing";
+    private const string ClaudeStandardSource = "Anthropic 标准价（2026-12-24，5 分钟缓存写入）：https://platform.claude.com/docs/en/about-claude/pricing";
+    private const string KimiStandardSource = "Kimi API 美元标价（2026-12-24，5 分钟缓存写入）：https://platform.kimi.ai/docs/pricing/chat";
+    private const string TokenHubSource = "腾讯云 TokenHub 人民币刊例价（2026-12-24，未计限时折扣）：https://cloud.tencent.com/document/product/1823/133811";
+    private const string MiniMaxSource = "MiniMax 标准价（2026-12-24，全球端点）：https://platform.minimax.io/docs/pricing/overview";
+    private const string QwenSource = "阿里云百炼模型路由参考价（2026-12-24）：https://help.aliyun.com/zh/model-studio/model-routing";
+    private const string GeminiFlashSource = "Google Gemini API 优惠价（截至 2026-12-31）：https://aistudio.google.com/docs/pricing";
     public const string Gpt6PriceSource = "OpenAI 标准价（2026-09-23）：https://developers.openai.com/api/docs/pricing";
     public const string ClaudePriceSource = "Anthropic 标准价（2026-09-23；5 分钟缓存写入）：https://platform.claude.com/docs/en/about-claude/pricing";
-    public const string DeepSeekPriceSource = "DeepSeek API 官方定价（2026-09-10；空闲价；北京时间工作日高峰 ×2）：https://api-docs.deepseek.com/zh-cn/quick_start/pricing";
+    public const string DeepSeekPriceSource = "DeepSeek API 空闲价（2026-12-24，北京时间周一至周五高峰 ×2，节假日除外）：https://api-docs.deepseek.com/zh-cn/quick_start/pricing";
     public const string HunyuanHy4PriceSource = "腾讯混元 Hy4 preview 官方价格（2026-08-28 发布；输入 6 元 / 输出 18 元 / 缓存命中 0.3 元 每百万 tokens）：https://hy.tencent.com/research/hy4-preview";
     public const string QoderAutoPriceSource = "Qoder 会话日志只记录内部路由 id（auto / qfmodel），没有公开 API 单价；按订阅额度折算 ¥99 / 110亿 token = ¥0.009 每百万（可编辑）";
     public const string GeminiPriceSource = "Google Gemini Developer API 标准短上下文价（≤200K tokens）：https://ai.google.dev/gemini-api/docs/pricing";
@@ -281,22 +289,39 @@ internal sealed class PricePreset
             Preset("OpenAI", "GPT-6.1 Terra", "$", "USD / 1M tokens", 1_000_000m, 1m, 0.05m, 5m, "https://developers.openai.com/api/docs/models/gpt-6.1-terra (Standard, ≤272K)", cacheWrite: 1.25m),
             Preset("OpenAI", "GPT-6 Luna", "$", "USD / 1M tokens", 1_000_000m, 0.10m, 0.01m, 0.50m, Gpt6PriceSource, cacheWrite: 0.125m),
             Preset("OpenAI", "codex-auto-review", "$", "USD / 1M tokens", 1_000_000m, 0.20m, 0.02m, 1.20m, "用户截图参考价（2026-09-05）；未核实为 OpenAI 官方报价，可编辑"),
-            Preset("OpenAI", "GPT-5.6 Sol", "$", "USD / 1M tokens", 1_000_000m, 4.00m, 0.40m, 20.00m, OpenAiPriceSource, cacheWrite: 5.00m),
+            Preset("OpenAI", "GPT-5.6 Sol", "$", "USD / 1M tokens", 1_000_000m, 5m, .50m, 30m, OpenAiStandardSource, cacheWrite: 6.25m),
             Preset("OpenAI", "GPT-5.6 Terra", "$", "USD / 1M tokens", 1_000_000m, 2.00m, 0.20m, 12.00m, OpenAiPriceSource, cacheWrite: 2.50m),
             Preset("OpenAI", "GPT-5.6 Luna", "$", "USD / 1M tokens", 1_000_000m, 0.20m, 0.02m, 1.20m, OpenAiPriceSource, cacheWrite: 0.25m),
             Preset("OpenAI", "GPT-5.5 Standard Long", "$", "USD / 1M tokens", 1_000_000m, 10.00m, 1.00m, 45.00m, "历史长上下文对比档"),
             Preset("OpenAI", "GPT-5.5 Priority Short", "$", "USD / 1M tokens", 1_000_000m, 12.50m, 1.25m, 75.00m, "OpenAI priority short context"),
             Preset("OpenAI", "GPT-5.4 Standard Short", "$", "USD / 1M tokens", 1_000_000m, 2.50m, 0.25m, 15.00m, OpenAiPriceSource),
             Preset("OpenAI", "GPT-5.4 mini Short", "$", "USD / 1M tokens", 1_000_000m, 0.75m, 0.075m, 4.50m, OpenAiPriceSource),
+            Preset("OpenAI", "GPT-5.4 nano", "$", "USD / 1M tokens", 1_000_000m, .20m, .02m, 1.25m, OpenAiStandardSource),
+            Preset("OpenAI", "GPT-5.3 Codex", "$", "USD / 1M tokens", 1_000_000m, 1.75m, .175m, 14m, OpenAiStandardSource),
             Preset("OpenAI", "GPT-5.2 Reference", "$", "USD / 1M tokens", 1_000_000m, 1.75m, 0.175m, 14.00m, "价格库参考档"),
+            Preset("OpenAI", "GPT-6.3 Astra Law", "$", "USD / 1M tokens", 1_000_000m, 8m, .40m, 40m, OpenAiStandardSource, cacheWrite: 10m),
+            Preset("OpenAI", "GPT-6.3 Astra Healthcare", "$", "USD / 1M tokens", 1_000_000m, 8m, .40m, 40m, OpenAiStandardSource, cacheWrite: 10m),
+            Preset("OpenAI", "GPT-6.2 Astra Law", "$", "USD / 1M tokens", 1_000_000m, 8m, .40m, 40m, OpenAiStandardSource, cacheWrite: 10m),
+            Preset("OpenAI", "GPT-6.2 Astra Healthcare", "$", "USD / 1M tokens", 1_000_000m, 8m, .40m, 40m, OpenAiStandardSource, cacheWrite: 10m),
+            Preset("OpenAI", "GPT-6.2 Sol Healthcare", "$", "USD / 1M tokens", 1_000_000m, 2m, .10m, 10m, OpenAiStandardSource, cacheWrite: 2.50m),
+            Preset("OpenAI", "GPT-6.2 Cyber", "$", "USD / 1M tokens", 1_000_000m, 40m, 2m, 200m, OpenAiStandardSource, cacheWrite: 50m),
+            Preset("OpenAI", "GPT-6 Cyber", "$", "USD / 1M tokens", 1_000_000m, 20m, 2m, 100m, OpenAiStandardSource, cacheWrite: 25m),
+            Preset("OpenAI", "GPT-6 Rosalind", "$", "USD / 1M tokens", 1_000_000m, 10m, 1m, 50m, OpenAiStandardSource, cacheWrite: 12.5m),
             Preset("Xiaomi", "MiMo V2.5 Pro API", "$", "USD / 1M tokens", 1_000_000m, 0.435m, 0.0036m, 0.87m, "MiMo pay-as-you-go"),
+            Preset("Xiaomi", "MiMo V2.6 Flash", "¥", "CNY / 1M tokens", 1_000_000m, 1m, .02m, 2m, TokenHubSource),
             Preset("Xiaomi", "Token Plan ¥99 / 110亿", "¥", "CNY / 1M tokens", 1_000_000m, 0.0090m, 0.0090m, 0.0090m, "99元=110亿 token 折算"),
-            Preset("Kimi（月之暗面）", "K3", "$", "USD / 1M tokens", 1_000_000m, 3.00m, 0.30m, 15.00m, "Kimi API 官方价格"),
+            Preset("Kimi（月之暗面）", "K3.2 Flash", "$", "USD / 1M tokens", 1_000_000m, .30m, .006m, 1.20m, "限销售渠道，" + KimiStandardSource, cacheWrite: .30m),
+            Preset("Kimi（月之暗面）", "K3.1 Pro", "$", "USD / 1M tokens", 1_000_000m, 2m, .20m, 10m, KimiStandardSource, cacheWrite: 2m),
+            Preset("Kimi（月之暗面）", "K3.1 Pro HighSpeed", "$", "USD / 1M tokens", 1_000_000m, 4m, .20m, 20m, KimiStandardSource, cacheWrite: 4m),
+            Preset("Kimi（月之暗面）", "K3", "$", "USD / 1M tokens", 1_000_000m, 3m, .30m, 15m, KimiStandardSource, cacheWrite: 3m),
             Preset("Kimi（月之暗面）", "K2.7 Code", "¥", "CNY / 1M tokens", 1_000_000m, 6.50m, 1.30m, 27.00m, "Kimi API 官方人民币价格"),
             Preset("Kimi（月之暗面）", "K2.7 Code HighSpeed", "¥", "CNY / 1M tokens", 1_000_000m, 13.00m, 2.60m, 54.00m, "Kimi K2.7 Code 官方价格"),
             Preset("Kimi（月之暗面）", "K2.6", "¥", "CNY / 1M tokens", 1_000_000m, 6.50m, 1.10m, 27.00m, "Kimi API 官方人民币价格"),
             Preset("Kimi（月之暗面）", "K2.5", "¥", "CNY / 1M tokens", 1_000_000m, 4.00m, 0.70m, 21.00m, "Kimi API 官方人民币价格"),
             Preset("智谱/Z.AI", "GLM-5.3 Flash", "¥", "CNY / 1M tokens", 1_000_000m, 0.80m, 0.23m, 2.80m, "bigmodel.cn/pricing（2026-09 标准价；缓存存储费暂免）"),
+            Preset("智谱/Z.AI", "GLM-5.4", "¥", "CNY / 1M tokens", 1_000_000m, 8m, 2m, 28m, "百炼智谱部署原价（北京）：https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu"),
+            Preset("智谱/Z.AI", "GLM-5.3", "¥", "CNY / 1M tokens", 1_000_000m, 8m, 2m, 28m, "百炼智谱部署原价（北京）：https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu"),
+            Preset("智谱/Z.AI", "GLM-5.3 FlashX", "¥", "CNY / 1M tokens", 1_000_000m, 2m, .57m, 7m, "百炼智谱部署原价（北京）：https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu"),
             Preset("智谱/Z.AI", "GLM-5.2 1M", "¥", "CNY / 1M tokens", 1_000_000m, 8.00m, 2.00m, 28.00m, "bigmodel.cn/pricing"),
             Preset("DeepSeek", "V4 Pro", "¥", "CNY / 1M tokens", 1_000_000m, 4.50m, 0.15m, 13.50m, DeepSeekPriceSource, "ZCode", PriceSchedule.DeepSeekBeijingPeakDouble),
             Preset("Xiaomi", "MiMo V2.5 Pro", "Credits", "Credits / token", 1m, 300.00m, 2.50m, 600.00m, "MiMo token plan", "ZCode"),
@@ -310,10 +335,17 @@ internal sealed class PricePreset
             Preset("智谱/Z.AI", "GLM-4.5-Air 32K-128K", "¥", "CNY / 1M tokens", 1_000_000m, 1.20m, 0.24m, 8.00m, "bigmodel.cn/pricing"),
             Preset("智谱/Z.AI", "GLM-4.7-FlashX 200K", "¥", "CNY / 1M tokens", 1_000_000m, 0.50m, 0.10m, 3.00m, "bigmodel.cn/pricing"),
             Preset("Doubao", "Seed 2.1 Pro", "¥", "CNY / 1M tokens", 1_000_000m, 6.00m, 1.20m, 30.00m, "Volcano Engine reference"),
+            Preset("Doubao", "Seed 2.1 Turbo", "¥", "CNY / 1M tokens", 1_000_000m, 3m, .60m, 15m, "火山方舟标准价（2026-12-24）：https://www.volcengine.com/product/doubao"),
             Preset("Doubao", "Seed 2.0 Pro", "¥", "CNY / 1M tokens", 1_000_000m, 3.20m, 0.80m, 16.00m, "火山方舟模型价格"),
+            Preset("MiniMax", "M4", "$", "USD / 1M tokens", 1_000_000m, .80m, .05m, 3.10m, MiniMaxSource),
+            Preset("MiniMax", "M4 Highspeed", "$", "USD / 1M tokens", 1_000_000m, 1.60m, .10m, 6.20m, MiniMaxSource),
+            Preset("MiniMax", "M3.1 Flash", "$", "USD / 1M tokens", 1_000_000m, .15m, .015m, .60m, MiniMaxSource),
             Preset("MiniMax", "M3 <=512K", "$", "USD / 1M tokens", 1_000_000m, 0.30m, 0.06m, 1.20m, "MiniMax 官方 API 价格"),
             Preset("MiniMax", "M3 512K-1M", "$", "USD / 1M tokens", 1_000_000m, 0.60m, 0.12m, 2.40m, "MiniMax 官方 API 价格"),
             Preset("MiniMax", "M2.7", "$", "USD / 1M tokens", 1_000_000m, 0.30m, 0.06m, 1.20m, "MiniMax / Tencent pricing"),
+            Preset("通义千问", "Qwen4 Max", "¥", "CNY / 1M tokens", 1_000_000m, 10m, .50m, 30m, QwenSource + " （5 分钟显式写入按输入价 125% 估算）", cacheWrite: 12.50m),
+            Preset("通义千问", "Qwen3.8 Max", "¥", "CNY / 1M tokens", 1_000_000m, 12m, 1.50m, 36m, "阿里云百炼（北京，隐式缓存读取）：https://help.aliyun.com/zh/model-studio/qwen3-8-max", cacheWrite: 15m),
+            Preset("通义千问", "Qwen3.8 Flash", "¥", "CNY / 1M tokens", 1_000_000m, .80m, .10m, 2.70m, "阿里云百炼（北京）：https://help.aliyun.com/zh/model-studio/qwen3-8-flash", cacheWrite: 1.25m),
             Preset("通义千问", "Qwen3 Coder Plus <=32K", "¥", "CNY / 1M tokens", 1_000_000m, 4.00m, 0.40m, 16.00m, "阿里云百炼模型价格"),
             Preset("通义千问", "Qwen3 Coder Plus 32K-128K", "¥", "CNY / 1M tokens", 1_000_000m, 6.00m, 0.60m, 24.00m, "阿里云百炼模型价格"),
             Preset("通义千问", "Qwen3 Coder Plus 128K-256K", "¥", "CNY / 1M tokens", 1_000_000m, 10.00m, 1.00m, 40.00m, "阿里云百炼模型价格"),
@@ -325,10 +357,17 @@ internal sealed class PricePreset
             Preset("腾讯混元", "Hunyuan Turbo", "¥", "CNY / 1M tokens", 1_000_000m, 0.70m, 0.07m, 1.40m, "腾讯混元官方参考"),
             Preset("腾讯混元", "Hy3", "¥", "CNY / 1M tokens", 1_000_000m, 1.00m, 0.25m, 4.00m, "腾讯云 TokenHub 官方价格"),
             Preset("腾讯混元", "Hy4 Preview", "¥", "CNY / 1M tokens", 1_000_000m, 6.00m, 0.30m, 18.00m, HunyuanHy4PriceSource),
+            Preset("腾讯混元", "Hy4", "¥", "CNY / 1M tokens", 1_000_000m, 6m, .30m, 18m, TokenHubSource),
+            Preset("腾讯混元", "Hy4 Flash", "¥", "CNY / 1M tokens", 1_000_000m, .50m, .02m, 2m, TokenHubSource),
             Preset("Claude", "Fable 5 API", "$", "USD / 1M tokens", 1_000_000m, 10.00m, 1.00m, 50.00m, "Anthropic pricing/cache read/write", cacheWrite: 12.50m),
             Preset("Claude", "Fable 5.1 API", "$", "USD / 1M tokens", 1_000_000m, 10m, 0.25m, 50m, ClaudePriceSource, cacheWrite: 12.50m),
             Preset("Claude", "Fable 5.2 API", "$", "USD / 1M tokens", 1_000_000m, 8m, 0.20m, 40m,
                 "Anthropic 标准价（2026-11-11；5 分钟缓存写入）：https://platform.claude.com/docs/en/about-claude/pricing", cacheWrite: 10m),
+            Preset("Claude", "Opus 5.6 API", "$", "USD / 1M tokens", 1_000_000m, 4m, .20m, 20m, ClaudeStandardSource, cacheWrite: 5m),
+            Preset("Claude", "Sonnet 5.6 API", "$", "USD / 1M tokens", 1_000_000m, 2m, .10m, 10m, ClaudeStandardSource, cacheWrite: 2.50m),
+            Preset("Claude", "Sonnet 5.5 API", "$", "USD / 1M tokens", 1_000_000m, 2m, .10m, 10m, ClaudeStandardSource, cacheWrite: 2.50m),
+            Preset("Claude", "Haiku 5.5 API <=100K", "$", "USD / 1M tokens", 1_000_000m, .10m, .01m, .50m, ClaudeStandardSource, cacheWrite: .125m),
+            Preset("Claude", Haiku55Long, "$", "USD / 1M tokens", 1_000_000m, .50m, .05m, 2.50m, ClaudeStandardSource, cacheWrite: .625m),
             Preset("Claude", "Opus 5.5 API", "$", "USD / 1M tokens", 1_000_000m, 4m, 0.20m, 20m, ClaudePriceSource, cacheWrite: 5m),
             Preset("Claude", "Opus 5 API", "$", "USD / 1M tokens", 1_000_000m, 5m, 0.50m, 25m, ClaudePriceSource, cacheWrite: 6.25m),
             Preset("Claude", "Sonnet 5 API", "$", "USD / 1M tokens", 1_000_000m, 2m, 0.20m, 10m, ClaudePriceSource, cacheWrite: 2.50m),
@@ -342,6 +381,7 @@ internal sealed class PricePreset
             Preset("Claude", "Opus 4.6 API", "$", "USD / 1M tokens", 1_000_000m, 5.00m, 0.50m, 25.00m, "Anthropic pricing/cache read/write", cacheWrite: 6.25m),
             Preset("Claude", "Haiku 4.5 API", "$", "USD / 1M tokens", 1_000_000m, 1.00m, 0.10m, 5.00m, "Anthropic pricing/cache read/write", cacheWrite: 1.25m),
             Preset("Claude", "Opus 4.6 Fast", "$", "USD / 1M tokens", 1_000_000m, 30.00m, 3.00m, 150.00m, "Anthropic fast mode reference", cacheWrite: 37.50m),
+            Preset("xAI", "Grok 4.7", "$", "USD / 1M tokens", 1_000_000m, 2m, .50m, 6m, "Grok 4.7 标准价（2026-12-24）：https://docs.grok.com/developers/models/grok-4.7"),
             Preset("xAI", "Grok 4.3", "$", "USD / 1M tokens", 1_000_000m, 1.25m, 0.25m, 2.50m, "xAI model pricing"),
             Preset("xAI", "Grok Build 0.1", "$", "USD / 1M tokens", 1_000_000m, 1.00m, 0.00m, 2.00m, "xAI coding reference"),
             Preset("Google", "Gemini 4 Carbon", "$", "USD / 1M tokens", 1_000_000m, 4.00m, 0.20m, 20.00m, Gemini4StandardPriceSource),
@@ -350,8 +390,9 @@ internal sealed class PricePreset
                 "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 3.00m),
             Preset("Google", "Gemini 4 Hydrogen", "$", "USD / 1M tokens", 1_000_000m, 1.50m, 0.075m, 7.50m,
                 "Google Gemini Developer API 官方定价（2026-11；含隐式缓存读取）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 1.50m),
-            Preset("Google", "Gemini 3.8 Flash", "$", "USD / 1M tokens", 1_000_000m, 0.75m, 0.075m, 3.75m,
-                "Google Gemini Developer API 官方定价（2026-11 首发期）：https://ai.google.dev/gemini-api/docs/pricing", cacheWrite: 0.75m),
+            Preset("Google", "Gemini Helium", "$", "USD / 1M tokens", 1_000_000m, 1.50m, .075m, 7.50m, "Google Gemini API 标准价（2026-12-24）：https://aistudio.google.com/docs/pricing#gemini-helium"),
+            Preset("Google", "Gemini 3.8 Flash", "$", "USD / 1M tokens", 1_000_000m, .75m, .075m, 3.75m, GeminiFlashSource, cacheWrite: .75m),
+            Preset("Google", "Gemini 3.6 Flash", "$", "USD / 1M tokens", 1_000_000m, .75m, .075m, 3.75m, GeminiFlashSource, cacheWrite: .75m),
             Preset("Google", "Gemini 3.5 Flash-Lite", "$", "USD / 1M tokens", 1_000_000m, 0.30m, 0.03m, 2.50m, GeminiPriceSource, cacheWrite: 0.30m),
             Preset("Google", "Gemini 3.1 Pro Preview", "$", "USD / 1M tokens", 1_000_000m, 2.00m, 0.20m, 12.00m, GeminiPriceSource, cacheWrite: 2.00m),
             Preset("Google", "Gemini 3 Flash Preview", "$", "USD / 1M tokens", 1_000_000m, 0.50m, 0.05m, 3.00m, GeminiPriceSource, cacheWrite: 0.50m),
@@ -439,7 +480,7 @@ internal sealed class PricePreset
     {
         (string Provider, string Model)[] preferred = PricePresetGroups.Normalize(group) switch
         {
-            PricePresetGroups.ClaudeCode => [("Claude", "Fable 5.1 API")],
+            PricePresetGroups.ClaudeCode => [("Claude", "Fable 5.2 API")],
             PricePresetGroups.ZCode => [("智谱/Z.AI", "GLM-5.3 Flash")],
             PricePresetGroups.WorkBuddy => [("Kimi（月之暗面）", "K3")],
             PricePresetGroups.Dsh => [("DeepSeek", "V4.1 Flash")],
@@ -804,9 +845,9 @@ internal static class PriceSettingsStore
             gptName = defaults.GptName;
         }
 
-        var oldGptDefault = gptName == "GPT-5.6 Sol" && settings.GptUncachedInputPerMillion == 5m &&
-            settings.GptCachedInputPerMillion == .5m && settings.GptOutputPerMillion == 30m &&
-            settings.GptCacheWriteInputPerMillion is null or 6.25m;
+        var oldGptDefault = gptName == "GPT-5.6 Sol" && settings.GptUncachedInputPerMillion == 4m &&
+            settings.GptCachedInputPerMillion == .4m && settings.GptOutputPerMillion == 20m &&
+            settings.GptCacheWriteInputPerMillion is null or 5m;
 
         var normalized = new PriceSettings
         {
@@ -939,15 +980,22 @@ internal static class PriceSettingsStore
 
         var preferred = new (string Group, string Provider, string Model)[]
         {
-            ("Claude Code", "Claude", "Fable 5.1 API"),
+            ("Claude Code", "Claude", "Fable 5.2 API"),
             ("Claude Code", "DeepSeek", "V4.1 Flash"),
             ("Claude Code", "Xiaomi", "MiMo V2.5 Pro"),
+            ("Claude Code", "Claude", "Opus 5.6 API"),
+            ("Claude Code", "Claude", "Sonnet 5.6 API"),
+            ("Claude Code", "Claude", "Haiku 5.5 API <=100K"),
             ("ZCode", "智谱/Z.AI", "GLM-5.3 Flash"),
             ("ZCode", "DeepSeek", "V4.1 Flash"),
+            ("ZCode", "智谱/Z.AI", "GLM-5.4"),
+            ("ZCode", "智谱/Z.AI", "GLM-5.3"),
             ("ZCode", "智谱/Z.AI", "GLM-5.2 1M"),
             ("ZCode", "Xiaomi", "MiMo V2.5 Pro"),
             ("WorkBuddy", "Kimi（月之暗面）", "K3"),
             ("WorkBuddy", "DeepSeek", "V4.1 Flash"),
+            ("WorkBuddy", "腾讯混元", "Hy4"),
+            ("WorkBuddy", "腾讯混元", "Hy4 Flash"),
             ("WorkBuddy", "智谱/Z.AI", "GLM-5.2 1M"),
             ("DSH", "DeepSeek", "V4.1 Flash"),
             ("DSH", "DeepSeek", "V4 Pro"),
@@ -956,12 +1004,14 @@ internal static class PriceSettingsStore
             ("Kimi", "Kimi（月之暗面）", "K2.8 Preview"),
             ("Kimi", "DeepSeek", "V4.1 Flash"),
             ("Kimi", "Xiaomi", "MiMo V2.5 Pro"),
+            ("Kimi", "Kimi（月之暗面）", "K3.1 Pro"),
+            ("Kimi", "Kimi（月之暗面）", "K3.2 Flash"),
             ("Qoder", "通义千问", "Qwen3 Coder Plus <=32K"),
             ("Qoder", "DeepSeek", "V4.1 Flash"),
-            ("Qoder", "OpenAI", "GPT-6.1 Sol"),
+            ("Qoder", "通义千问", "Qwen4 Max"),
             ("Gemini", "Google", "Gemini 4 Carbon"),
             ("Gemini", "Google", "Gemini 4 Neon"),
-            ("Gemini", "Google", "Gemini 4 Argon"),
+            ("Gemini", "Google", "Gemini Helium"),
             ("Gemini", "Google", "Gemini 4 Hydrogen"),
             ("Gemini", "Google", "Gemini 3.8 Flash"),
             ("Gemini", "Google", "Gemini 3.1 Pro Preview"),
@@ -1040,36 +1090,23 @@ internal static class PriceSettingsStore
         RefreshGemini4IntroPrice(normalized);
         // Earlier builds discover new model ids as zero-price placeholders.
         // Replace only untouched placeholders so they cannot shadow the published tariff.
-        if (normalized.Provider == "OpenAI" && CodexModelCost.IsPending(normalized))
+        if (normalized.Source == CodexModelCost.PlaceholderPriceSource && CodexModelCost.IsPending(normalized) &&
+            !string.IsNullOrEmpty(normalized.ModelId) && !CodexModelCost.HasNoPublicPrice(normalized.ModelId))
         {
-            var modelId = CodexModelCost.ModelKey(normalized.ModelId);
-            if (modelId is "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-6.3-astra")
+            var key = CodexModelCost.ModelKey(normalized.ModelId);
+            var family = CodexModelCost.FamilyKey(key);
+            var candidates = PricePreset.Defaults().Where(p => p.Provider == normalized.Provider && p.ModelId.Length > 0).ToList();
+            var published = candidates.FirstOrDefault(p => p.ModelId == key)
+                ?? candidates.FirstOrDefault(p => p.ModelId == family);
+            if (published is not null)
             {
-                var published = PricePreset.Defaults().Single(item => item.ModelId == modelId);
                 published.Group = normalized.Group;
-                if (CodexModelCost.NormalizeModelId(normalized.ModelId) != modelId)
+                if (CodexModelCost.NormalizeModelId(normalized.ModelId) != published.ModelId)
                 {
                     published.ModelId = normalized.ModelId;
                     published.Model = normalized.Model;
                 }
                 normalized = published;
-            }
-        }
-        if (normalized.Provider == "Google" && CodexModelCost.IsPending(normalized))
-        {
-            var family = CodexModelCost.FamilyKey(normalized.ModelId);
-            var published = PricePreset.Defaults().FirstOrDefault(item =>
-                item.Provider == "Google" && string.Equals(item.ModelId, family, StringComparison.OrdinalIgnoreCase));
-            if (published is not null)
-            {
-                var upgraded = published.Clone();
-                upgraded.Group = normalized.Group;
-                if (!string.Equals(CodexModelCost.NormalizeModelId(normalized.ModelId), family, StringComparison.OrdinalIgnoreCase))
-                {
-                    upgraded.ModelId = normalized.ModelId;
-                    upgraded.Model = normalized.Model;
-                }
-                normalized = upgraded;
             }
         }
         // Upgrade only the untouched placeholder; retain user prices and order.
@@ -1094,26 +1131,23 @@ internal static class PriceSettingsStore
             (normalized.CacheWriteInput ?? 0) == 0)
             normalized.Source = CodexModelCost.NoPublicPriceSource;
 
-        if (IsOfficialDeepSeekModel(normalized, "V4 Flash"))
+        if (IsOfficialDeepSeekModel(normalized, "V4 Flash") &&
+            normalized.Source == "DeepSeek 官网峰谷定价（空闲价；北京时间高峰 ×2）" &&
+            normalized.UncachedInput == 1.50m && normalized.CachedInput == .05m && normalized.Output == 4.50m)
         {
             normalized.Model = "V4.1 Flash";
-        }
-
-        if (IsOfficialDeepSeekModel(normalized, "V4.1 Flash"))
-        {
             normalized.UncachedInput = 1.00m;
             normalized.CachedInput = 0.02m;
             normalized.Output = 4.00m;
             normalized.Source = PricePreset.DeepSeekPriceSource;
             normalized.Schedule = PriceSchedule.DeepSeekBeijingPeakDouble;
         }
-        else if (IsOfficialDeepSeekModel(normalized, "V4 Pro"))
+        else if (normalized.Source == "DeepSeek API 官方定价（2026-09-10；空闲价；北京时间工作日高峰 ×2）：https://api-docs.deepseek.com/zh-cn/quick_start/pricing" &&
+            normalized.Schedule == PriceSchedule.DeepSeekBeijingPeakDouble && normalized.CacheWriteInput is null &&
+            (IsOfficialDeepSeekModel(normalized, "V4.1 Flash") && normalized.UncachedInput == 1m && normalized.CachedInput == .02m && normalized.Output == 4m ||
+             IsOfficialDeepSeekModel(normalized, "V4 Pro") && normalized.UncachedInput == 4.5m && normalized.CachedInput == .15m && normalized.Output == 13.5m))
         {
-            normalized.UncachedInput = 4.50m;
-            normalized.CachedInput = 0.15m;
-            normalized.Output = 13.50m;
             normalized.Source = PricePreset.DeepSeekPriceSource;
-            normalized.Schedule = PriceSchedule.DeepSeekBeijingPeakDouble;
         }
 
         return normalized;
@@ -1149,13 +1183,15 @@ internal static class PriceSettingsStore
 
     private static void RefreshOldOpenAiDefault(PricePreset preset)
     {
-        var expectedId = CodexModelCost.DefaultModelId(preset.Provider, preset.Model);
-        if (string.IsNullOrEmpty(expectedId)) expectedId = CodexModelCost.NormalizeModelId(preset.Model);
         if (preset.Provider != "OpenAI" || preset.CurrencySymbol != "$" || preset.Divisor != 1_000_000m ||
-            preset.Source is not ("OpenAI API Pricing" or "OpenAI Help Center GPT-5.6 preview") ||
-            !string.IsNullOrEmpty(preset.ModelId) && CodexModelCost.NormalizeModelId(preset.ModelId) != expectedId) return;
+            preset.Source is not ("OpenAI API Pricing" or "OpenAI Help Center GPT-5.6 preview" or PricePreset.OpenAiPriceSource)) return;
+        if (preset.Source == PricePreset.OpenAiPriceSource && (preset.Model != "GPT-5.6 Sol" ||
+            preset.UnitLabel != "USD / 1M tokens" || preset.Schedule != PriceSchedule.Flat)) return;
+        var expectedId = CodexModelCost.DefaultModelId(preset.Provider, preset.Model);
+        if (!string.IsNullOrEmpty(preset.ModelId) && CodexModelCost.NormalizeModelId(preset.ModelId) != expectedId) return;
         (decimal Input, decimal Cached, decimal Output, decimal? Write) previous = preset.Model switch
         {
+            "GPT-5.6 Sol" when preset.Source == PricePreset.OpenAiPriceSource => (4m, .4m, 20m, (decimal?)5m),
             "GPT-5.6 Sol" => (5m, .5m, 30m, (decimal?)6.25m),
             "GPT-5.6 Terra" => (2.5m, .25m, 15m, (decimal?)3.125m),
             "GPT-5.6 Luna" => (1m, .1m, 6m, (decimal?)1.25m),
@@ -1180,7 +1216,7 @@ internal static class PriceSettingsStore
         {
             price = preset.Model switch
             {
-                "GPT-5.6 Sol" => 5m,
+                "GPT-5.6 Sol" => 6.25m,
                 "GPT-5.6 Terra" => 2.5m,
                 "GPT-5.6 Luna" => .25m,
                 _ => 0m

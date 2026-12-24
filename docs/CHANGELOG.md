@@ -2,6 +2,14 @@
 
 按日期分组的变更摘要（依据 git 提交历史，哈希可点击到对应提交）。从 2026-09-06 起，正式发布采用 `vYYYY.MM.DD` 日期版本号，同日修订版追加递增编号（如 `v2026.09.30.1`）。
 
+## 2026-12-24（v2026.12.24）
+
+- 价格库新增 34 个参考档，保留已保存的展示位置和手动报价。GPT-5.6 Sol 的内置优惠价更新为每百万 Token 输入 $5、缓存读取 $0.50、30 分钟写入 $6.25、输出 $30。GPT-6.3 Astra 和 GPT-6.2 Sol 的标准价保持不变。[OpenAI 价格表](https://developers.openai.com/api/docs/pricing)
+- 套餐内 Ultrafast 补齐 GPT-6 Astra 和 GPT-6.1 Sol 的 8 倍折算。GPT-6.2 Astra 和 Sol 仍为 6 倍。用量预测默认列出 GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.1 Terra 和 GPT-6 Luna，并保留有用量或校准记录的模型。[ChatGPT 套餐倍率](https://learn.chatgpt.com/docs/pricing)
+- 新增 [Claude Opus / Sonnet 5.6、Sonnet 5.5 和 Haiku 5.5](https://platform.claude.com/docs/en/about-claude/pricing)、[Gemini Helium 和 3.6 Flash](https://aistudio.google.com/docs/pricing)、[Kimi K3.1 Pro / HighSpeed 和 K3.2 Flash](https://platform.kimi.ai/docs/pricing/chat)、[MiniMax M4 / Highspeed 和 M3.1 Flash](https://platform.minimax.io/docs/pricing/overview)、[Grok 4.7](https://docs.grok.com/developers/models/grok-4.7) 等。识别 Gemini 的 `tiered-high` 等推理档位后缀。
+- 补齐 [GLM-5.4](https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu)、[GLM-5.3](https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu)、[GLM-5.3 FlashX](https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu)、[混元 Hy4 / Flash 和小米 MiMo V2.6 Flash](https://cloud.tencent.com/document/product/1823/133811)、[千问 Qwen4 Max 和 Qwen3.8](https://help.aliyun.com/zh/model-studio/model-routing)、[豆包 Seed 2.1 Turbo](https://www.volcengine.com/product/doubao) 的人民币参考价。WorkBuddy 的 `hy4-free` 用量按 Hy4 刊例价展示 API 等价金额。
+- [DeepSeek 峰谷计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 新增 V4.1 Flash 1214、1017、旧视觉端点和 V4 Pro 0813 的识别。按公布的 2026、2027 年放假日期修正节假日高峰统计，保留原始用量和手动报价。
+
 ## 2026-12-20（v2026.12.20）
 
 - 修复 Gemini 切换账号后可能把额度记到另一个账号的问题。监控器在保存前核对本次 CLI 查询的登录身份、Windows 凭据和运行中桌面版的登录记录。身份冲突时暂停同步，保留已保存的账号。无法确认本次查询的身份时跳过额度写入。

@@ -125,7 +125,7 @@ public partial class QuotaForecastPanel : UserControl
         var selectedKey = (ScenarioBox.SelectedItem as QuotaForecastScenarioRow)?.Key;
         var relevantModels = analysis.Models.Select(item => ModelKey(item.ModelId))
             .Concat(capacities.Estimates.Select(item => ModelKey(item.ModelId)))
-            .Concat(new[] { "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna" })
+            .Concat(new[] { "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna" })
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var readoutZero = forecast.CurrentRemainingPercent is <= 0m;
         var rows = new[] { QuotaForecastScenarioRow.From(forecast.Current, current: true, readoutZero: readoutZero) }
